@@ -3,12 +3,13 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ArrowLeft, Check, Copy, Lock, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Composer } from '@/components/room/Composer'
 import { MessageItem } from '@/components/room/MessageItem'
 import { RoomGate, type GateState } from '@/components/room/RoomGate'
 import { Wordmark } from '@/components/Logo'
 import { createRoom, getRoomInfo } from '@/lib/api'
-import { useRoom } from '@/hooks/useRoom'
+import { useRoom, type UnsentMessage } from '@/hooks/useRoom'
 import { useLocalStorage } from '@/hooks/useLocalStorage'
 import { PALETTE, safeColor } from '@/lib/files'
 import { cn } from '@/lib/utils'
@@ -18,6 +19,7 @@ export function Room({ keyword }: { keyword: string }) {
   const [savedNick, setSavedNick] = useLocalStorage('fekoyaha_nickname')
   const [savedColor, setSavedColor] = useLocalStorage('fekoyaha_color')
   const [gate, setGate] = useState<GateState>({ step: 'checking' })
+  const [renaming, setRenaming] = useState(false)
   const [copied, setCopied] = useState(false)
   const [dropping, setDropping] = useState(false)
   const [droppedFile, setDroppedFile] = useState<File | null>(null)
@@ -53,12 +55,29 @@ export function Room({ keyword }: { keyword: string }) {
     setSavedNick(name)
     setSavedColor(c)
     setGate({ step: 'joined' })
+    setRenaming(false)
+  }
+
+  // Closing the image viewer or the nickname box puts the keyboard back where it was.
+  const openerRef = useRef<Element | null>(null)
+  const openImage = (url: string) => {
+    openerRef.current = document.activeElement
+    setLightbox(url)
+  }
+  const rename = () => {
+    openerRef.current = document.activeElement
+    setRenaming(true)
+  }
+  const focusOpener = (e: Event) => {
+    e.preventDefault()
+    if (openerRef.current instanceof HTMLElement) openerRef.current.focus()
   }
 
   const joined = gate.step === 'joined'
   const nickname = joined ? savedNick.trim() : ''
   const color = safeColor(savedColor, PALETTE[0])
-  const { status, messages, users, locked, deleted, send } = useRoom(keyword, nickname, color)
+  const { status, messages, unsent, users, locked, deleted, send, retry, discard } = useRoom(keyword, nickname, color)
+  const canPost = joined && !locked
 
   useEffect(() => {
     if (deleted) {
@@ -69,16 +88,28 @@ export function Room({ keyword }: { keyword: string }) {
   }, [deleted, navigate])
 
   const scrollRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const atBottomRef = useRef(true)
   const countRef = useRef(0)
   useLayoutEffect(() => {
     const el = scrollRef.current
+    const count = messages.length + unsent.length
     if (el) {
       if (atBottomRef.current) el.scrollTop = el.scrollHeight
-      else if (messages.length > countRef.current) setShowNew(true)
+      else if (count > countRef.current) setShowNew(true)
     }
-    countRef.current = messages.length
-  }, [messages])
+    countRef.current = count
+  }, [messages, unsent])
+
+  // Pictures only get their height once they load, and a phone's keyboard takes
+  // space away. Either would leave the newest message out of view.
+  useEffect(() => {
+    const el = scrollRef.current!
+    const observer = new ResizeObserver(() => { if (atBottomRef.current) el.scrollTop = el.scrollHeight })
+    observer.observe(el)
+    observer.observe(listRef.current!)
+    return () => observer.disconnect()
+  }, [])
 
   const onScroll = () => {
     const el = scrollRef.current
@@ -107,21 +138,22 @@ export function Room({ keyword }: { keyword: string }) {
     e.preventDefault()
     setDropping(false)
     const file = e.dataTransfer.files?.[0]
-    if (file && joined) setDroppedFile(file)
+    if (file && canPost) setDroppedFile(file)
   }
 
   const rows = useMemo(() => {
-    return messages.map((m, i) => {
-      const prev = messages[i - 1]
+    const all: UnsentMessage[] = [...messages, ...unsent]
+    return all.map((m, i) => {
+      const prev = all[i - 1]
       const grouped =
         !!prev &&
         prev.type !== 'system' &&
         m.type !== 'system' &&
         prev.sender.nickname === m.sender.nickname &&
         m.timestamp - prev.timestamp < 60_000
-      return { m, grouped, own: m.type !== 'system' && m.sender.nickname === nickname }
+      return { m, grouped, own: m.type !== 'system' && m.sender.nickname === nickname, isUnsent: i >= messages.length }
     })
-  }, [messages, nickname])
+  }, [messages, unsent, nickname])
 
   return (
     <div className="mx-auto flex h-[100dvh] w-full max-w-3xl flex-col px-3 sm:px-4">
@@ -145,37 +177,46 @@ export function Room({ keyword }: { keyword: string }) {
         </Button>
         <div className="flex shrink-0 items-center gap-1.5 rounded-full bg-muted/40 px-3 py-1.5 text-xs">
           <span className={cn('size-2 rounded-full', status === 'open' ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse')} />
-          <span>{users.length} online</span>
+          <span>{joined && status !== 'open' ? 'Connecting…' : `${users.length} online`}</span>
         </div>
       </header>
 
       {/* Messages */}
       <div
         className="relative flex-1 overflow-hidden rounded-2xl"
-        onDragOver={(e) => { e.preventDefault(); if (joined) setDropping(true) }}
-        onDragLeave={(e) => { if (e.currentTarget === e.target) setDropping(false) }}
+        onDragOver={(e) => { e.preventDefault(); if (canPost) setDropping(true) }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false) }}
         onDrop={onDrop}
       >
-        <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto px-1 py-2">
-          {rows.length === 0 ? (
-            <div className="grid h-full place-items-center text-center">
-              {joined && (
-                <div className="animate-rise">
-                  <Wordmark className="text-2xl opacity-80" />
-                  <p className="mt-2 max-w-xs text-sm text-muted-foreground">
-                    No messages yet. Say hi or throw the first file into <span className="text-primary">{keyword}</span>.
-                  </p>
-                </div>
-              )}
-            </div>
-          ) : (
-            <>
-              {rows.map(({ m, grouped, own }) => (
-                <MessageItem key={m.id} msg={m} own={own} grouped={grouped} onImage={(url) => setLightbox(url)} />
-              ))}
-              <div className="h-1" />
-            </>
-          )}
+        <div ref={scrollRef} onScroll={onScroll} role="log" aria-label="Messages" className="h-full overflow-y-auto px-1 py-2">
+          <div ref={listRef} className={cn(rows.length === 0 && 'h-full')}>
+            {rows.length === 0 ? (
+              <div className="grid h-full place-items-center text-center">
+                {joined && (
+                  <div className="animate-rise">
+                    <Wordmark className="text-2xl opacity-80" />
+                    <p className="mt-2 max-w-xs text-sm text-muted-foreground">
+                      No messages yet. Say hi or throw the first file into <span className="text-primary">{keyword}</span>.
+                    </p>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                {rows.map(({ m, grouped, own, isUnsent }) => (
+                  <MessageItem
+                    key={m.id}
+                    msg={m}
+                    own={own}
+                    grouped={grouped}
+                    onImage={openImage}
+                    unsent={isUnsent ? { failed: m.failed, onRetry: () => retry(m.id), onDiscard: () => discard(m.id) } : undefined}
+                  />
+                ))}
+                <div className="h-1" />
+              </>
+            )}
+          </div>
         </div>
         {showNew && (
           <button
@@ -202,30 +243,37 @@ export function Room({ keyword }: { keyword: string }) {
             disabled={locked}
             externalFile={droppedFile}
             onSend={send}
+            onRename={rename}
           />
         </div>
       )}
 
       <RoomGate
-        gate={gate}
+        gate={renaming ? { step: 'nickname' } : gate}
         defaultNickname={savedNick}
         defaultColor={savedColor}
         onCreate={onCreate}
         onJoin={enter}
         onNickname={onNickname}
+        onCancel={renaming ? () => setRenaming(false) : undefined}
+        onCloseAutoFocus={focusOpener}
       />
 
-      {lightbox && (
-        <div
-          className="fixed inset-0 z-50 grid place-items-center bg-background/90 p-4 backdrop-blur-sm animate-rise"
+      <Dialog open={lightbox !== null} onOpenChange={(open) => { if (!open) setLightbox(null) }}>
+        <DialogContent
+          showCloseButton={false}
+          aria-describedby={undefined}
           onClick={() => setLightbox(null)}
+          onCloseAutoFocus={focusOpener}
+          className="top-0 left-0 h-full max-w-none translate-x-0 translate-y-0 place-items-center rounded-none border-0 bg-background/90 p-4 backdrop-blur-sm sm:max-w-none"
         >
-          <button className="absolute right-4 top-4 rounded-full bg-muted/60 p-2 text-foreground" aria-label="Close">
+          <DialogTitle className="sr-only">Enlarged image</DialogTitle>
+          <DialogClose className="absolute right-4 top-4 rounded-full bg-muted/60 p-2 text-foreground" aria-label="Close">
             <X className="size-5" />
-          </button>
-          <img src={lightbox} alt="Enlarged image" className="max-h-[90vh] max-w-full rounded-lg object-contain" />
-        </div>
-      )}
+          </DialogClose>
+          {lightbox && <img src={lightbox} alt="Enlarged image" className="max-h-[90vh] max-w-full rounded-lg object-contain" />}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

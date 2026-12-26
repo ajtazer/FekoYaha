@@ -1,10 +1,15 @@
 import { useCallback, useState } from 'react'
 
 // localStorage-backed state that never throws (private mode, blocked storage).
-export function useLocalStorage(key: string, initial = ''): [string, (v: string) => void] {
+// With 'sessionStorage' the value is gone once the tab is closed.
+export function useLocalStorage(
+  key: string,
+  initial = '',
+  storage: 'localStorage' | 'sessionStorage' = 'localStorage',
+): [string, (v: string) => void] {
   const [value, setValue] = useState<string>(() => {
     try {
-      return localStorage.getItem(key) ?? initial
+      return window[storage].getItem(key) ?? initial
     } catch {
       return initial
     }
@@ -14,12 +19,12 @@ export function useLocalStorage(key: string, initial = ''): [string, (v: string)
     (v: string) => {
       setValue(v)
       try {
-        localStorage.setItem(key, v)
+        window[storage].setItem(key, v)
       } catch {
         /* ignore */
       }
     },
-    [key],
+    [key, storage],
   )
 
   return [value, set]

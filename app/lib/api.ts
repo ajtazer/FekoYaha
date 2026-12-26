@@ -23,8 +23,8 @@ export async function createRoom(keyword: string): Promise<void> {
   throw new Error((data as { error?: string }).error || 'Failed to create room')
 }
 
-// Two-step upload with progress. Step 1 pre-checks; step 2 streams the file and
-// returns the stored URL, server-chosen name, size and kind.
+// Two-step upload with progress. Step 1 pre-checks; step 2 sends the file as the
+// request body and returns the stored URL, server-chosen name, size and kind.
 export function uploadFile(
   keyword: string,
   file: File,
@@ -38,10 +38,10 @@ export function uploadFile(
     })
       .then((res) => asJson<{ uploadUrl: string }>(res))
       .then(({ uploadUrl }) => {
-        const form = new FormData()
-        form.append('file', file)
         const xhr = new XMLHttpRequest()
         xhr.open('POST', apiUrl(uploadUrl))
+        // Headers can't hold every character a file name can
+        xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name))
         xhr.upload.addEventListener('progress', (e) => {
           if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100))
         })
@@ -60,7 +60,7 @@ export function uploadFile(
         })
         xhr.addEventListener('error', () => reject(new Error('Network error during upload')))
         xhr.addEventListener('abort', () => reject(new Error('Upload cancelled')))
-        xhr.send(form)
+        xhr.send(file)
       })
       .catch(reject)
   })
@@ -73,7 +73,9 @@ function adminHeaders(token: string) {
 
 export async function adminVerify(token: string): Promise<boolean> {
   const res = await fetch(apiUrl('/api/admin/rooms'), { headers: adminHeaders(token) })
-  return res.ok
+  if (res.status === 401) return false
+  await asJson(res) // anything else, like too many tries, isn't about the password
+  return true
 }
 
 export async function adminListRooms(token: string): Promise<AdminRoom[]> {

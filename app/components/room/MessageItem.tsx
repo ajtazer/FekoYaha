@@ -1,6 +1,8 @@
-import { Download, FileText } from 'lucide-react'
+import type { MouseEvent, ReactNode } from 'react'
+import { Clock, Copy, Download, FileText } from 'lucide-react'
+import { toast } from 'sonner'
 import { apiUrl } from '@/lib/config'
-import { displayName, formatFileSize, isFileUrl, safeColor } from '@/lib/files'
+import { displayName, FILE_LIFETIME_MS, formatFileSize, isFileUrl, safeColor } from '@/lib/files'
 import { cn } from '@/lib/utils'
 import type { Message } from '@/lib/types'
 
@@ -21,10 +23,42 @@ function formatTime(ts: number) {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
+// Only http and https: a "javascript:" link would run in the reader's page.
+// A closing bracket only counts when it was opened inside the link, and the
+// last part keeps the punctuation that ends a sentence out of it.
+const LINK_RE = /https?:\/\/(?:[^\s<>"()]|\([^\s<>"()]*\))*(?:[^\s<>"().,:;!?'\]}]|\([^\s<>"()]*\))/gi
+
+function withLinks(text: string): ReactNode[] {
+  const parts: ReactNode[] = []
+  let end = 0
+  for (const { 0: url, index } of text.matchAll(LINK_RE)) {
+    parts.push(
+      text.slice(end, index),
+      <a key={index} href={url} target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-2">
+        {url}
+      </a>,
+    )
+    end = index + url.length
+  }
+  return [...parts, text.slice(end)]
+}
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    toast.success('Copied!', { id: 'copied' })
+  } catch {
+    toast.error('Could not copy that')
+  }
+}
+
 function FileBody({ msg, own, onImage }: { msg: Message; own: boolean; onImage: (url: string) => void }) {
   const url = apiUrl(msg.content)
   const name = displayName(msg.content, msg.name)
 
+  if (Date.now() - msg.timestamp > FILE_LIFETIME_MS) {
+    return <p className="px-1.5 py-0.5 text-muted-foreground">{name} has expired. Files are kept for 7 days.</p>
+  }
   if (msg.type === 'image') {
     return (
       <button
@@ -76,11 +110,14 @@ export function MessageItem({
   own,
   grouped,
   onImage,
+  unsent,
 }: {
   msg: Message
   own: boolean
   grouped: boolean
   onImage: (url: string) => void
+  // Set until the server has confirmed the message.
+  unsent?: { failed?: string; onRetry: () => void; onDiscard: () => void }
 }) {
   if (msg.type === 'system') {
     return (
@@ -93,6 +130,11 @@ export function MessageItem({
   const color = safeColor(msg.sender.color)
   const initial = msg.sender.nickname.charAt(0).toUpperCase() || '?'
   const isFile = msg.type !== 'text' && isFileUrl(msg.content)
+
+  const onTap = (e: MouseEvent) => {
+    if ((e.target as Element).closest('a') || window.getSelection()?.toString()) return
+    void copyText(msg.content)
+  }
 
   return (
     <div className={cn('flex gap-2.5', own ? 'flex-row-reverse' : 'flex-row', grouped ? 'mt-0.5' : 'mt-3')}>
@@ -115,21 +157,52 @@ export function MessageItem({
             <span className="text-[11px] text-muted-foreground">{formatTime(msg.timestamp)}</span>
           </div>
         )}
-        <div
-          className={cn(
-            'rounded-2xl px-3 py-2 text-sm leading-relaxed break-words',
-            isFile && 'p-1.5',
-            own
-              ? 'rounded-tr-sm bg-primary/20 ring-1 ring-primary/25'
-              : 'glass rounded-tl-sm',
-          )}
-        >
-          {isFile ? (
-            <FileBody msg={msg} own={own} onImage={onImage} />
-          ) : (
-            <p className="whitespace-pre-wrap">{msg.content}</p>
-          )}
+        <div className="group relative max-w-full">
+          <div
+            className={cn(
+              'rounded-2xl px-3 py-2 text-sm leading-relaxed break-words',
+              isFile && 'p-1.5',
+              own
+                ? 'rounded-tr-sm bg-primary/20 ring-1 ring-primary/25'
+                : 'glass rounded-tl-sm',
+              unsent && 'opacity-60',
+            )}
+          >
+            {isFile ? (
+              <FileBody msg={msg} own={own} onImage={onImage} />
+            ) : (
+              <p className="cursor-pointer whitespace-pre-wrap" onClick={onTap}>{withLinks(msg.content)}</p>
+            )}
+          </div>
+          {/* Beside the bubble, so nothing moves when it comes and goes */}
+          <span className={cn('absolute top-1/2 -translate-y-1/2', own ? 'right-full mr-1' : 'left-full ml-1')}>
+            {unsent ? (
+              !unsent.failed && (
+                <Clock className="size-3.5 animate-rise text-muted-foreground" style={{ animationDelay: '1s' }} role="img" aria-label="Sending" />
+              )
+            ) : !isFile && (
+              // Not a Tab stop: that would put hundreds before the message box.
+              // No room for it on a phone, where you tap the message instead.
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={() => void copyText(msg.content)}
+                aria-label="Copy message"
+                className="hidden rounded-md p-1.5 text-muted-foreground opacity-0 transition hover:text-foreground group-hover:opacity-100 sm:block"
+              >
+                <Copy className="size-3.5" />
+              </button>
+            )}
+          </span>
         </div>
+        {unsent?.failed && (
+          <p role="alert" className="mt-1 text-right text-xs text-red-400">
+            {unsent.failed}{' '}
+            <button type="button" onClick={unsent.onRetry} className="font-semibold underline">Try again</button>
+            {' · '}
+            <button type="button" onClick={unsent.onDiscard} className="font-semibold underline">Remove</button>
+          </p>
+        )}
       </div>
     </div>
   )
