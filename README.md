@@ -14,7 +14,7 @@ FekoYaha is a modern, real-time communication platform built on the edge. No sig
 - **🎲 Private rooms**: Roll the dice for a keyword nobody can guess, and add a PIN if you like. Only the admin can still look inside, and a file opens for anyone who has its link.
 - **🐼 Faces, not just names**: Everyone gets an animal, so two people with the same nickname rarely look the same. Tap the number online to see who's here and to get a QR code for the room. You can delete your own messages and files for everyone.
 - **🛡️ Admin dashboard**: Lock, clear or delete rooms, and see who is connected right now (location, device, IP).
-- **🔒 Privacy first**: No signup, no cookies, no tracking. Your address and location are only kept while you're connected; after an upload, a scrambled form of the address is kept for up to a day to count it. Your browser makes up a random ID to know which messages are yours; rooms only store a scrambled form of it, a different one in every room. Just pick a keyword and start sharing.
+- **🔒 Privacy first**: No signup, no cookies, no tracking. Your address and location are only kept while you're connected; after an upload, a scrambled form of the address is kept for up to a day to count it. Your browser makes up a random ID to know which messages are yours; rooms only store a scrambled form of it, a different one in every room. Cloudflare can bring back deleted chat text for up to 30 days, but only for the site's owner. Just pick a keyword and start sharing.
 
 ## 🛠️ Tech Stack
 - **Frontend**: React + TypeScript, Vite, Tailwind CSS v4, shadcn/ui
