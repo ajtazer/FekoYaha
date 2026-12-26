@@ -19,8 +19,10 @@ export const FILE_KINDS: Record<string, FileKind> = {
 export const ACCEPT_ATTR = Object.keys(FILE_KINDS).map((e) => '.' + e).join(',')
 export const MAX_FILE_BYTES = 100 * 1024 * 1024
 export const MAX_MESSAGE_CHARS = 10_000
-// The server deletes files after this long; the messages about them stay.
-export const FILE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000
+// The server deletes files after 7 days; the messages about them stay. It keeps
+// files from before 26 December 2026 (KEPT_BEFORE in src/budget.ts).
+export const hasExpired = (sentAt: number) =>
+  sentAt >= Date.UTC(2026, 11, 26) && Date.now() - sentAt > 7 * 24 * 60 * 60 * 1000
 
 // Only files uploaded to this app have URLs of this shape.
 const FILE_URL_RE = /^\/files\/[a-z0-9_]+\/\d+-[0-9a-f-]{36}\.[A-Za-z0-9]{1,16}$/

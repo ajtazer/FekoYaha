@@ -15,6 +15,8 @@ const MAX_DAILY_BYTES = 500 * MB; // per address
 // over. This keeps R2's writes and look-ups under the free million a month.
 const MAX_DAILY_TOTAL_BYTES = 4 * 1024 * MB;
 const FILE_LIFETIME_MS = 7 * DAY_MS;
+// Files from before the clean-up existed are kept. app/lib/files.ts has this date too.
+const KEPT_BEFORE = Date.UTC(2026, 11, 26);
 
 // R2 meters writes too. Counting a tiny file as 256 KB makes the byte limits
 // cap the number of files as well.
@@ -84,7 +86,8 @@ export class UploadBudget extends DurableObject<Env> {
       const page = await this.env.BUCKET.list({ cursor });
       const expired: string[] = [];
       for (const { key, size, uploaded } of page.objects) {
-        if (Date.now() - uploaded.getTime() > FILE_LIFETIME_MS) {
+        const at = uploaded.getTime();
+        if (at >= KEPT_BEFORE && Date.now() - at > FILE_LIFETIME_MS) {
           expired.push(key);
           continue;
         }
