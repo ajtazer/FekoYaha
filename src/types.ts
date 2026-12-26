@@ -1,8 +1,16 @@
+import type { UploadBudget } from './budget';
+
 // Environment bindings
 export interface Env {
   ROOMS: DurableObjectNamespace;
+  UPLOADS: DurableObjectNamespace<UploadBudget>;
   BUCKET: R2Bucket;
   KV: KVNamespace;
+  JOIN_LIMITER: RateLimit;
+  WRITE_LIMITER: RateLimit;
+  MESSAGE_LIMITER: RateLimit;
+  // Set by the owner: npx wrangler secret put ADMIN_PASSWORD
+  ADMIN_PASSWORD?: string;
 }
 
 // Room metadata
@@ -39,8 +47,8 @@ export interface Message {
 
 // WebSocket message payloads
 export interface WSMessage {
-  type: 'join' | 'leave' | 'message' | 'history' | 'users' | 'error' | 'room-info' | 'ping' | 'pong';
-  payload: unknown;
+  type: 'join' | 'leave' | 'message' | 'history' | 'users' | 'error' | 'room-info' | 'room-status' | 'ping' | 'pong';
+  payload?: unknown;
 }
 
 export interface JoinPayload {
@@ -50,6 +58,7 @@ export interface JoinPayload {
 
 // What clients send. Everything is untrusted and validated by the room.
 export interface MessagePayload {
+  id?: unknown;
   type?: unknown;
   content?: unknown;
   name?: unknown;
@@ -70,11 +79,14 @@ export interface RoomInfoPayload {
   keyword: string;
   createdAt?: number;
   messageCount?: number;
+  isLocked?: boolean;
 }
 
 export interface ErrorPayload {
   message: string;
   code?: string;
+  // The message this is about, when it is about one.
+  id?: string;
 }
 
 // Upload request/response

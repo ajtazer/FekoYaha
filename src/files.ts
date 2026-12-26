@@ -1,6 +1,6 @@
 // File types FekoYaha accepts, keyed by extension. The server picks the stored
 // Content-Type from this table, never from the client, so an upload can't be
-// stored as HTML or script. Keep public/room.js FILE_KINDS in sync.
+// stored as HTML or script. Keep app/lib/files.ts FILE_KINDS in sync.
 
 export type FileKind = 'image' | 'video' | 'audio' | 'pdf' | 'file';
 
@@ -106,4 +106,23 @@ export function isInlineMimeType(contentType: string | null): boolean {
 export function contentDisposition(type: 'inline' | 'attachment', filename: string): string {
   const fallback = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
   return `${type}; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
+
+// One HTTP byte range: "bytes=0-99", "bytes=100-" or "bytes=-100". Anything else
+// is ignored, which the spec allows: the whole file is sent instead.
+export function parseRange(header: string | null): { offset: number; length?: number } | { suffix: number } | undefined {
+  const [, first, last] = /^bytes=(\d*)-(\d*)$/.exec(header || '') || [];
+  if (!first) return last ? { suffix: Number(last) } : undefined;
+  if (!last) return { offset: Number(first) };
+  const length = Number(last) - Number(first) + 1;
+  return length > 0 ? { offset: Number(first), length } : undefined;
+}
+
+// The first and last byte a range covers in a file of this size, or null when
+// it covers none.
+export function rangeBounds(range: NonNullable<ReturnType<typeof parseRange>>, size: number): [number, number] | null {
+  const first = 'suffix' in range ? Math.max(0, size - range.suffix) : range.offset;
+  const length = 'suffix' in range ? range.suffix : range.length ?? size;
+  const last = Math.min(size, first + length) - 1;
+  return first <= last ? [first, last] : null;
 }

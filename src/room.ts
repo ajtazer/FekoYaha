@@ -1,5 +1,19 @@
-import type { Env, Message, Sender, WSMessage, RoomMetadata, MessageType, MessagePayload } from './types';
+import type { Env, Message, WSMessage, RoomMetadata, MessageType, MessagePayload } from './types';
+import { uploadBudget } from './budget';
 import { FILE_KINDS, MAX_FILE_BYTES, cleanFileName, isRoomFileUrl } from './files';
+
+const MAX_MESSAGE_CHARS = 10_000;
+// Nothing a client sends comes close to this, so bigger frames aren't even read.
+const MAX_FRAME_CHARS = 100_000;
+// The history is stored as one value, and a value can't be larger than 2 MB.
+const MAX_HISTORY_BYTES = 1_800_000;
+const MAX_CONNECTIONS = 200;
+// A connection can send 20 messages at once, then one every two seconds.
+const BURST = 20;
+const REFILL_MS = 2000;
+const LIST_UPDATE_MS = 10 * 60 * 1000;
+
+const UUID_REGEX = /^[0-9a-f-]{36}$/;
 
 interface ClientLocation {
   city?: string;
@@ -26,16 +40,9 @@ interface ConnectedClient {
   ip: string;
   ua: string;
   cf: any;
-}
-
-interface HistoricalParticipant {
-  nickname: string;
-  color: string;
-  firstJoinedAt: number;
-  lastSeenAt: number;
-  ip: string;
-  ua: string;
-  cf: any;
+  // How many more messages this connection may send, as of sentAt.
+  left?: number;
+  sentAt?: number;
 }
 
 export class Room implements DurableObject {
@@ -44,17 +51,22 @@ export class Room implements DurableObject {
   private messages: Message[] = [];
   private metadata: RoomMetadata | null = null;
   private isLocked: boolean = false;
-  private allParticipants: HistoricalParticipant[] = [];
+  private queue: Promise<void> = Promise.resolve();
+  private listing: Promise<void> = Promise.resolve();
 
   constructor(state: DurableObjectState, env: Env) {
     this.state = state;
     this.env = env;
 
+    // Answered without waking the room up
+    this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
+
     // Load persisted data on initialization
     this.state.blockConcurrencyWhile(async () => {
       const stored = await this.state.storage.get<Message[]>('messages');
       if (stored) {
-        this.messages = stored;
+        // Rooms used to store these, which pushed the real messages out.
+        this.messages = stored.filter((m) => m.type !== 'system' || !/ (joined|left) the room$/.test(m.content));
       }
 
       const meta = await this.state.storage.get<RoomMetadata>('metadata');
@@ -67,24 +79,15 @@ export class Room implements DurableObject {
         this.isLocked = locked;
       }
 
-      const participants = await this.state.storage.get<HistoricalParticipant[]>('allParticipants');
-      if (participants) {
-        this.allParticipants = participants;
+      // Rooms used to keep the address and location of everyone who ever joined.
+      if (await this.state.storage.get('allParticipants')) {
+        await this.state.storage.delete('allParticipants');
       }
     });
   }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-
-    // Self-healing: Ensure room is tracked in KV
-    if (this.metadata) {
-      this.state.waitUntil(this.env.KV.put(`room:${this.metadata.keyword}`, JSON.stringify({
-        keyword: this.metadata.keyword,
-        createdAt: this.metadata.createdAt,
-        lastActiveAt: Date.now()
-      })));
-    }
 
     // Log all Durable Object requests
     console.log(`[Room:${this.metadata?.keyword || 'new'}] ${request.method} ${url.pathname}`);
@@ -117,33 +120,32 @@ export class Room implements DurableObject {
 
   private async handleAdminRequest(request: Request, url: URL): Promise<Response> {
     const action = url.pathname.slice(7); // After "/admin/"
+    // From the URL, because a room that is already half deleted has no metadata.
+    const keyword = url.searchParams.get('keyword')!;
 
     switch (action) {
       case 'info':
-        // Get currently connected users
-        const activeNicknames = new Set<string>();
-        this.state.getWebSockets().forEach(ws => {
-          const meta = ws.deserializeAttachment() as ConnectedClient;
-          if (meta) activeNicknames.add(meta.nickname);
-        });
-
-        // Mark which historical participants are currently active
-        const participantsWithStatus = this.allParticipants.map(p => ({
-          ...p,
-          isOnline: activeNicknames.has(p.nickname)
-        }));
-
         return new Response(JSON.stringify({
           metadata: this.metadata,
           messages: this.messages,
           isLocked: this.isLocked,
-          participants: participantsWithStatus
+          // Only people who are connected right now; nothing about anyone else is kept.
+          participants: this.people().map(({ nickname, color, joinedAt, ip, ua, cf }) => ({
+            nickname,
+            color,
+            firstJoinedAt: joinedAt,
+            lastSeenAt: Date.now(),
+            ip,
+            ua,
+            cf,
+            isOnline: true
+          }))
         }), { headers: { 'Content-Type': 'application/json' } });
 
       case 'clear':
-        this.messages = [];
-        await this.state.storage.put('messages', []);
+        await this.saveMessages([]);
         this.broadcast({ type: 'history', payload: { messages: [] } });
+        await this.deleteFiles(keyword);
         return new Response(JSON.stringify({ success: true }));
 
       case 'lock':
@@ -151,43 +153,50 @@ export class Room implements DurableObject {
         await this.state.storage.put('isLocked', this.isLocked);
 
         // Broadcast both a system message AND a status update
-        const lockMsg = `Room has been ${this.isLocked ? 'locked (read-only)' : 'unlocked'} by admin`;
-        this.broadcast({
-          type: 'message',
-          payload: {
-            id: crypto.randomUUID(),
-            type: 'system',
-            content: lockMsg,
-            sender: { nickname: 'System', color: '#888888' },
-            timestamp: Date.now()
-          }
-        });
-
+        this.announce(`Room has been ${this.isLocked ? 'locked (read-only)' : 'unlocked'} by admin`);
         this.broadcast({
           type: 'room-status',
           payload: { isLocked: this.isLocked }
-        } as any);
+        });
 
         return new Response(JSON.stringify({ success: true, isLocked: this.isLocked }));
 
       case 'delete':
-        if (this.metadata) {
-          await this.env.KV.delete(`room:${this.metadata.keyword}`);
-        }
-        await this.state.storage.deleteAll();
-        this.broadcast({
-          type: 'error',
-          payload: { message: 'This room has been deleted by an administrator.' }
-        });
-        // Disconnect everyone
-        this.state.getWebSockets().forEach(ws => ws.close(1000, "Room deleted"));
-        this.messages = [];
-        this.metadata = null;
+        await this.purge(keyword, 'This room has been deleted by an administrator.');
         return new Response(JSON.stringify({ success: true }));
 
       default:
         return new Response('Unknown admin action', { status: 400 });
     }
+  }
+
+  // Removes every trace of the room. Its place in the admin's list goes last, so
+  // when something fails halfway the room is still there to delete again.
+  // ponytail: a file that is still uploading is missed. It expires within 7 days.
+  private async purge(keyword: string, reason: string): Promise<void> {
+    await this.state.blockConcurrencyWhile(async () => {
+      this.broadcast({ type: 'error', payload: { message: reason } });
+      this.state.getWebSockets().forEach(ws => {
+        try { ws.close(1000, 'Room deleted'); } catch (e) { }
+      });
+      this.messages = [];
+      this.metadata = null;
+      this.isLocked = false;
+      await this.state.storage.deleteAll();
+      await this.deleteFiles(keyword);
+      await this.listing;
+      await this.env.KV.delete(`room:${keyword}`);
+    });
+  }
+
+  private async deleteFiles(keyword: string): Promise<void> {
+    let more = true;
+    while (more) {
+      const { objects, truncated } = await this.env.BUCKET.list({ prefix: `${keyword}/` });
+      if (objects.length) await this.env.BUCKET.delete(objects.map((object) => object.key));
+      more = truncated;
+    }
+    await uploadBudget(this.env).forget(keyword);
   }
 
   private handleRoomInfo(): Response {
@@ -204,6 +213,10 @@ export class Room implements DurableObject {
   }
 
   private async handleCreate(request: Request): Promise<Response> {
+    // Read this before looking at the metadata, or two people creating the same
+    // room at the same moment would both get it.
+    const body = await request.json() as { keyword: string };
+
     if (this.metadata) {
       return new Response(JSON.stringify({ error: 'Room already exists' }), {
         status: 409,
@@ -211,20 +224,17 @@ export class Room implements DurableObject {
       });
     }
 
-    const body = await request.json() as { keyword: string };
     const now = Date.now();
 
-    this.metadata = {
+    const metadata: RoomMetadata = {
       keyword: body.keyword,
       createdAt: now,
-      lastActiveAt: now,
+      lastActiveAt: 0,
       settings: {
         maxMessages: 1000,
         maxFileSizeMB: 20,
       },
     };
-
-    await this.state.storage.put('metadata', this.metadata);
 
     // Add system message
     const systemMessage: Message = {
@@ -235,8 +245,11 @@ export class Room implements DurableObject {
       timestamp: now,
     };
 
-    this.messages.push(systemMessage);
-    await this.saveMessages();
+    await this.state.storage.put({ metadata, messages: [systemMessage], isLocked: false });
+    this.metadata = metadata;
+    this.messages = [systemMessage];
+    this.isLocked = false;
+    this.touch();
 
     return new Response(JSON.stringify({ success: true, metadata: this.metadata }), {
       headers: { 'Content-Type': 'application/json' },
@@ -246,6 +259,17 @@ export class Room implements DurableObject {
   private handleWebSocket(request: Request, url: URL): Response {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
+
+    // A browser can't see why a connection was refused, so accept and explain.
+    const refusal = !this.metadata ? 'This room does not exist or was deleted.'
+      : this.people().length >= MAX_CONNECTIONS ? 'This room is full right now. Try again later.'
+      : null;
+    if (refusal) {
+      this.state.acceptWebSocket(server);
+      this.sendToClient(server, { type: 'error', payload: { message: refusal } });
+      server.close(1008, 'Refused');
+      return new Response(null, { status: 101, webSocket: client });
+    }
 
     // Get metadata. Nickname and color come straight from the URL; clients put
     // the color into style attributes, so only a plain hex color is accepted.
@@ -268,100 +292,90 @@ export class Room implements DurableObject {
       cf
     };
 
-    // Track participant in historical list
-    this.trackParticipant(meta);
-
-    // Store metadata on the server-side socket
+    // Store metadata on the server-side socket. It is gone once they disconnect.
     this.state.acceptWebSocket(server);
     server.serializeAttachment(meta);
+    this.touch();
 
     // Initial signals
+    this.sendToClient(server, { type: 'room-status', payload: { isLocked: this.isLocked } });
     this.sendToClient(server, {
       type: 'history',
       payload: { messages: this.messages.slice(-300) },
     });
 
-    this.broadcastJoin(nickname, color);
+    this.announce(`${nickname} joined the room`);
+    this.broadcastUsers();
 
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  private async trackParticipant(meta: ConnectedClient): Promise<void> {
-    const now = Date.now();
-    const existing = this.allParticipants.find(p => p.nickname === meta.nickname);
-
-    if (existing) {
-      // Update last seen and other details
-      existing.lastSeenAt = now;
-      existing.ip = meta.ip;
-      existing.ua = meta.ua;
-      existing.cf = meta.cf;
-    } else {
-      // Add new participant
-      this.allParticipants.push({
-        nickname: meta.nickname,
-        color: meta.color,
-        firstJoinedAt: now,
-        lastSeenAt: now,
-        ip: meta.ip,
-        ua: meta.ua,
-        cf: meta.cf
-      });
-    }
-
-    await this.state.storage.put('allParticipants', this.allParticipants);
-  }
-
-  private broadcastJoin(nickname: string, color: string) {
-    const joinMessage: Message = {
-      id: crypto.randomUUID(),
-      type: 'system',
-      content: `${nickname} joined the room`,
-      sender: { nickname: 'System', color: '#888888' },
-      timestamp: Date.now(),
-    };
-
-    this.messages.push(joinMessage);
-    this.saveMessages();
-    this.broadcast({ type: 'message', payload: joinMessage });
-    this.broadcastUsers();
+  // For whoever is here right now. Storing these would push out real messages.
+  private announce(content: string): void {
+    this.broadcast({
+      type: 'message',
+      payload: {
+        id: crypto.randomUUID(),
+        type: 'system',
+        content,
+        sender: { nickname: 'System', color: '#888888' },
+        timestamp: Date.now(),
+      },
+    });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const meta = ws.deserializeAttachment() as ConnectedClient;
     if (!meta) return;
 
-    try {
-      const data = JSON.parse(message as string) as WSMessage;
-      console.log(`[Room:${this.metadata?.keyword}] WS from ${meta.nickname}: ${data.type}`);
+    const tooFast = this.isTooFast(ws, meta);
+    let data: WSMessage | null = null;
+    if (typeof message === 'string' && message.length <= MAX_FRAME_CHARS) {
+      try { data = JSON.parse(message) as WSMessage; } catch { }
+    }
 
-      switch (data.type) {
-        case 'ping':
-          this.sendToClient(ws, { type: 'pong' } as any);
-          break;
-        case 'message':
-          await this.handleMessage(ws, meta, (data.payload ?? {}) as MessagePayload);
-          break;
-      }
-    } catch (error) {
-      console.error(`[Room] WS parse error:`, error);
+    if (data?.type === 'ping') {
+      this.sendToClient(ws, { type: 'pong' });
+      return;
+    }
+
+    const payload = (data?.payload ?? {}) as MessagePayload;
+    // The sender picks the ID, so it can send a message again without posting it twice.
+    const id = typeof payload.id === 'string' && UUID_REGEX.test(payload.id) ? payload.id : crypto.randomUUID();
+    const reject = (reason: string) => this.sendToClient(ws, { type: 'error', payload: { message: reason, id } });
+
+    if (tooFast) {
+      reject("You're sending messages too fast. Wait a few seconds.");
+    } else if (!data) {
+      reject("That message is too long or can't be read.");
+    } else if (data.type === 'message') {
+      // One at a time, so messages stay in order.
+      this.queue = this.queue.then(() => this.handleMessage(ws, meta, id, payload, reject)).catch((error) => {
+        console.error('[Room] Message not saved:', error);
+        reject("Your message couldn't be saved. Please try again.");
+      });
+      await this.queue;
     }
   }
 
-  async webSocketClose(ws: WebSocket, code: number, reason: string, wasClean: boolean): Promise<void> {
-    const meta = ws.deserializeAttachment() as ConnectedClient;
-    if (meta) {
-      const leaveMessage: Message = {
-        id: crypto.randomUUID(),
-        type: 'system',
-        content: `${meta.nickname} left the room`,
-        sender: { nickname: 'System', color: '#888888' },
-        timestamp: Date.now(),
-      };
+  // Counts what each connection sends, and closes one that won't stop.
+  private isTooFast(ws: WebSocket, meta: ConnectedClient): boolean {
+    const { left: before = BURST, sentAt = 0 } = meta;
+    const now = Date.now();
+    const left = Math.min(BURST, before + (now - sentAt) / REFILL_MS) - 1;
+    ws.serializeAttachment({ ...meta, left, sentAt: now });
+    if (left < -BURST) ws.close(1008, 'Too many messages');
+    return left < 0;
+  }
 
-      this.messages.push(leaveMessage);
-      this.saveMessages();
-      this.broadcast({ type: 'message', payload: leaveMessage });
+  async webSocketClose(ws: WebSocket, code: number, reason: string, wasClean: boolean): Promise<void> {
+    // Answer the close, or the socket stays half open. 1005 and 1006 mean there
+    // was no code, and can't be sent.
+    try { ws.close(code === 1005 || code === 1006 ? 1000 : code, reason); } catch { }
+
+    const meta = ws.deserializeAttachment() as ConnectedClient;
+    if (meta && this.metadata) {
+      this.announce(`${meta.nickname} left the room`);
       this.broadcastUsers();
     }
   }
@@ -370,19 +384,36 @@ export class Room implements DurableObject {
     this.broadcastUsers();
   }
 
-  private async handleMessage(ws: WebSocket, meta: ConnectedClient, payload: MessagePayload): Promise<void> {
-    if (this.isLocked) {
-      this.sendToClient(ws, {
-        type: 'error',
-        payload: { message: 'Room is read-only.' }
-      });
+  private async handleMessage(
+    ws: WebSocket, meta: ConnectedClient, id: string, payload: MessagePayload, reject: (reason: string) => void,
+  ): Promise<void> {
+    // Over all of this address's connections, in any room.
+    if (!(await this.env.MESSAGE_LIMITER.limit({ key: meta.ip })).success) {
+      reject('Too many messages from your network. Wait a minute.');
       return;
     }
 
-    const reject = (reason: string) => this.sendToClient(ws, { type: 'error', payload: { message: reason } });
+    // Deleted while this message was waiting its turn.
+    if (!this.metadata) return;
+
+    // Sent again after the connection dropped, but the first one did arrive.
+    const delivered = this.messages.find((m) => m.id === id);
+    if (delivered) {
+      this.sendToClient(ws, { type: 'message', payload: delivered });
+      return;
+    }
+
+    if (this.isLocked) {
+      reject('Room is read-only.');
+      return;
+    }
 
     const content = typeof payload.content === 'string' ? payload.content.trim() : '';
     if (!content) return;
+    if (content.length > MAX_MESSAGE_CHARS) {
+      reject('That message is too long (max 10,000 characters). Send it as a .txt file instead.');
+      return;
+    }
 
     // Clients may send text or files; 'system' messages only come from the room.
     const type = payload.type || 'text';
@@ -392,7 +423,7 @@ export class Room implements DurableObject {
     }
 
     const message: Message = {
-      id: crypto.randomUUID(),
+      id,
       type: type as MessageType,
       content,
       sender: { nickname: meta.nickname, color: meta.color },
@@ -401,7 +432,7 @@ export class Room implements DurableObject {
 
     // A file message must point at a file that was uploaded to this room.
     if (type !== 'text') {
-      if (!this.metadata || !isRoomFileUrl(content, this.metadata.keyword)) {
+      if (!isRoomFileUrl(content, this.metadata.keyword)) {
         reject('Invalid file message.');
         return;
       }
@@ -412,32 +443,44 @@ export class Room implements DurableObject {
       }
     }
 
-    this.messages.push(message);
-
-    if (this.metadata && this.messages.length > this.metadata.settings.maxMessages) {
-      this.messages = this.messages.slice(-this.metadata.settings.maxMessages);
-    }
-
-    await this.saveMessages();
-
-    if (this.metadata) {
-      this.metadata.lastActiveAt = Date.now();
-      await this.state.storage.put('metadata', this.metadata);
-
-      this.env.KV.get(`room:${this.metadata.keyword}`).then(val => {
-        if (val) {
-          const data = JSON.parse(val);
-          data.lastActiveAt = Date.now();
-          return this.env.KV.put(`room:${this.metadata!.keyword}`, JSON.stringify(data));
-        }
-      });
-    }
-
+    this.touch();
+    await this.saveMessages([...this.messages, message]);
     this.broadcast({ type: 'message', payload: message });
   }
 
-  private async saveMessages(): Promise<void> {
-    await this.state.storage.put('messages', this.messages);
+  // Drops the oldest messages until the rest fit, and stores them before showing
+  // them, so a failed save leaves the room as it was.
+  // ponytail: rewrites the whole history for every message. One SQL row per
+  // message if rooms ever get busy enough to notice.
+  private async saveMessages(messages: Message[]): Promise<void> {
+    // Text can take two bytes a character. 500 covers the rest of a message.
+    const size = (message: Message) => message.content.length * 2 + 500;
+    const maxMessages = this.metadata?.settings.maxMessages ?? 1000;
+    let bytes = messages.reduce((sum, message) => sum + size(message), 0);
+    let first = 0;
+    while (bytes > MAX_HISTORY_BYTES || messages.length - first > maxMessages) {
+      bytes -= size(messages[first++]);
+    }
+
+    messages = messages.slice(first);
+    await this.state.storage.put('messages', messages);
+    this.messages = messages;
+  }
+
+  // Keeps the admin's list of rooms current. KV allows 1,000 writes a day on the
+  // free plan, so a room writes at most once every 10 minutes, and the chat goes
+  // on if that fails.
+  private touch(): void {
+    if (!this.metadata || Date.now() - this.metadata.lastActiveAt < LIST_UPDATE_MS) return;
+    this.metadata.lastActiveAt = Date.now();
+
+    const { keyword, createdAt, lastActiveAt } = this.metadata;
+    const entry = { keyword, createdAt, lastActiveAt };
+    this.listing = Promise.all([
+      this.state.storage.put('metadata', this.metadata),
+      this.env.KV.put(`room:${keyword}`, JSON.stringify(entry), { metadata: entry }),
+    ]).then(() => { }, (error) => console.error('[Room] Room list not updated:', error));
+    this.state.waitUntil(this.listing);
   }
 
   private broadcast(message: WSMessage): void {
@@ -447,11 +490,16 @@ export class Room implements DurableObject {
     });
   }
 
+  // Everyone connected. Someone who is just leaving still has a socket here.
+  private people(): ConnectedClient[] {
+    return this.state.getWebSockets()
+      .filter(ws => ws.readyState === WebSocket.OPEN)
+      .map(ws => ws.deserializeAttachment() as ConnectedClient)
+      .filter(Boolean);
+  }
+
   private broadcastUsers(): void {
-    const users = this.state.getWebSockets().map(ws => {
-      const meta = ws.deserializeAttachment() as ConnectedClient;
-      return meta ? { nickname: meta.nickname, color: meta.color } : null;
-    }).filter(Boolean);
+    const users = this.people().map(({ nickname, color }) => ({ nickname, color }));
 
     this.broadcast({
       type: 'users',
