@@ -8,7 +8,7 @@ import { Composer } from '@/components/room/Composer'
 import { MessageItem } from '@/components/room/MessageItem'
 import { RoomGate, type GateState } from '@/components/room/RoomGate'
 import { Wordmark } from '@/components/Logo'
-import { createRoom, getRoomInfo } from '@/lib/api'
+import { createRoom, enterPin, getRoomInfo } from '@/lib/api'
 import { useRoom, type UnsentMessage } from '@/hooks/useRoom'
 import { useLocalStorage } from '@/hooks/useLocalStorage'
 import { PALETTE, safeColor } from '@/lib/files'
@@ -37,6 +37,7 @@ export function Room({ keyword }: { keyword: string }) {
   const navigate = useNavigate()
   const [savedNick, setSavedNick] = useLocalStorage('fekoyaha_nickname')
   const [savedColor, setSavedColor] = useLocalStorage('fekoyaha_color')
+  const [roomKey, setRoomKey] = useLocalStorage('fekoyaha_key_' + keyword)
   const [gate, setGate] = useState<GateState>({ step: 'checking' })
   const [renaming, setRenaming] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -49,25 +50,33 @@ export function Room({ keyword }: { keyword: string }) {
   useEffect(() => {
     let active = true
     setGate({ step: 'checking' })
-    getRoomInfo(keyword)
-      .then((info) => { if (active) setGate({ step: info.exists ? 'join' : 'create' }) })
+    getRoomInfo(keyword, roomKey)
+      .then((info) => { if (active) setGate({ step: !info.exists ? 'create' : info.mayEnter === false ? 'pin' : 'join' }) })
       .catch((err) => {
         if (active) setGate({ step: 'error', message: 'Failed to connect to backend: ' + (err instanceof Error ? err.message : String(err)) })
       })
     return () => { active = false }
+    // Getting the key is part of joining, and must not start it again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keyword])
 
   // After create/join, a returning visitor goes straight in; a new one picks a nickname.
   const enter = () => setGate({ step: savedNick.trim() ? 'joined' : 'nickname' })
 
-  const onCreate = async (burnAfterHours?: number) => {
+  const onCreate = async (burnAfterHours?: number, pin?: string) => {
     setGate({ step: 'creating' })
     try {
-      await createRoom(keyword, burnAfterHours)
+      const key = await createRoom(keyword, burnAfterHours, pin)
+      if (key) setRoomKey(key)
       enter()
     } catch (err) {
       setGate({ step: 'error', message: err instanceof Error ? err.message : 'Failed to create room' })
     }
+  }
+
+  const onPin = async (pin: string) => {
+    setRoomKey(await enterPin(keyword, pin))
+    enter()
   }
 
   const onNickname = (name: string, c: string) => {
@@ -95,7 +104,7 @@ export function Room({ keyword }: { keyword: string }) {
   const joined = gate.step === 'joined'
   const nickname = joined ? savedNick.trim() : ''
   const color = safeColor(savedColor, PALETTE[0])
-  const { status, messages, unsent, users, locked, burnsAt, deleted, send, retry, discard } = useRoom(keyword, nickname, color)
+  const { status, messages, unsent, users, locked, burnsAt, deleted, send, retry, discard } = useRoom(keyword, roomKey, nickname, color)
   const canPost = joined && !locked
 
   useEffect(() => {
@@ -258,6 +267,7 @@ export function Room({ keyword }: { keyword: string }) {
         <div className="py-3">
           <Composer
             keyword={keyword}
+            roomKey={roomKey}
             nickname={nickname}
             color={color}
             disabled={locked}
@@ -273,6 +283,7 @@ export function Room({ keyword }: { keyword: string }) {
         defaultNickname={savedNick}
         defaultColor={savedColor}
         onCreate={onCreate}
+        onPin={onPin}
         onJoin={enter}
         onNickname={onNickname}
         onCancel={renaming ? () => setRenaming(false) : undefined}

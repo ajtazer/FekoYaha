@@ -30,7 +30,7 @@ function validateKeyword(keyword: string): boolean {
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name, X-Room-Key',
 };
 
 const jsonError = (error: string, status = 400) =>
@@ -181,30 +181,33 @@ const routes = {
         });
       }
 
-      // Creating and uploading cost the most, so they have a lower limit.
-      const isWrite = parts[4] === 'create' || parts[4] === 'upload-file';
+      // Creating and uploading cost the most and PINs can be guessed, so these
+      // have a lower limit.
+      const isWrite = ['create', 'upload-file', 'pin'].includes(parts[4]);
       if (await tooMany(isWrite ? env.WRITE_LIMITER : env.JOIN_LIMITER, isWrite ? parts[4] : 'join', address)) {
         return jsonError(SLOW_DOWN, 429);
       }
 
       const roomId = env.ROOMS.idFromName(keyword);
       const room = env.ROOMS.get(roomId);
+      const roomInfo = async () => (await room.fetch(new Request('http://room/info', {
+        headers: { 'X-Room-Key': request.headers.get('X-Room-Key') || '' },
+      }))).json<RoomInfoPayload>();
 
       // Room info
       if (parts[4] === 'info' && request.method === 'GET') {
-        const response = await room.fetch(new Request('http://room/info'));
-        const data = await response.json();
+        const data = await roomInfo();
         return new Response(JSON.stringify(data), {
           headers: { 'Content-Type': 'application/json', ...corsHeaders },
         });
       }
 
-      // Create room
-      if (parts[4] === 'create' && request.method === 'POST') {
-        const options = await request.json<{ burnAfterHours?: unknown }>().catch(() => null);
-        const response = await room.fetch(new Request('http://room/create', {
+      // Create room, or trade a private room's PIN for its key
+      if ((parts[4] === 'create' || parts[4] === 'pin') && request.method === 'POST') {
+        const options = await request.json<{ burnAfterHours?: unknown; pin?: unknown }>().catch(() => null);
+        const response = await room.fetch(new Request(`http://room/${parts[4]}`, {
           method: 'POST',
-          body: JSON.stringify({ keyword, burnAfterHours: options?.burnAfterHours }),
+          body: JSON.stringify({ keyword, burnAfterHours: options?.burnAfterHours, pin: options?.pin }),
           headers: { 'Content-Type': 'application/json' },
         }));
 
@@ -241,9 +244,9 @@ const routes = {
 
       // Claims space for a file, or explains why the room can't take it.
       const claimSpace = async (size: number, dryRun = false): Promise<Response | null> => {
-        const response = await room.fetch(new Request('http://room/info'));
-        const info = await response.json<RoomInfoPayload>();
+        const info = await roomInfo();
         if (!info.exists) return jsonError('This room does not exist or was deleted.', 404);
+        if (!info.mayEnter) return jsonError('This room is private.', 403);
         if (info.isLocked) return jsonError('Room is read-only.', 403);
         const problem = await uploadBudget(env).reserve(keyword, address, size, dryRun);
         if (problem) return jsonError(problem, 507);

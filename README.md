@@ -11,6 +11,7 @@ FekoYaha is a modern, real-time communication platform built on the edge. No sig
 - **🌌 Cyber-glass UI**: A responsive React + shadcn/ui interface with a starfield/aurora background and neon-cyan accents.
 - **⚡ Persistent history**: Recent messages are kept in the room's Durable Object and replayed on join. Messages you send while offline go out once you're back.
 - **🔥 Rooms that burn**: Pick 1 hour, 1 day or 7 days when creating a room, and the room deletes itself with everything in it.
+- **🎲 Private rooms**: Roll the dice for a keyword nobody can guess, and add a PIN if you like. Only the admin can still look inside.
 - **🛡️ Admin dashboard**: Lock, clear or delete rooms, and see who is connected right now (location, device, IP).
 - **🔒 Privacy first**: No signup, no cookies, no tracking. Your address and location are only kept while you're connected; after an upload, a scrambled form of the address is kept for up to a day to count it. Just pick a keyword and start sharing.
 

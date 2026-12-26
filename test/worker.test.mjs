@@ -33,12 +33,12 @@ const call = async (path, { from = `10.0.0.${++people}`, headers, ...init } = {}
 };
 const create = async (room) => { assert.equal((await call(`/api/room/${room}/create`)).status, 200); return room; };
 const admin = (room, action, method = 'POST') => call(`/api/admin/room/${room}/${action}`, { method, headers: { Authorization: 'test' } });
-const upload = (room, bytes, from) => call(`/api/room/${room}/upload-file`, { body: new Uint8Array(bytes), from, headers: { 'X-File-Name': 'photo.png' } });
+const upload = (room, bytes, key = '') => call(`/api/room/${room}/upload-file`, { body: new Uint8Array(bytes), headers: { 'X-File-Name': 'photo.png', 'X-Room-Key': key } });
 const reserve = async (room, address, size) => (await call('/reserve', { body: JSON.stringify({ room, address, size }) })).body;
 
 // Connects and collects what arrives. until() waits for a message that matches.
-async function join(room, nickname) {
-  const socket = new WebSocket(`ws://${worker.address}:${worker.port}/api/room/${room}/ws?nickname=${nickname}`);
+async function join(room, nickname, key = '') {
+  const socket = new WebSocket(`ws://${worker.address}:${worker.port}/api/room/${room}/ws?nickname=${nickname}&key=${key}`);
   const got = [];
   let check = () => {};
   socket.onmessage = (event) => { got.push(JSON.parse(event.data)); check(); };
@@ -105,6 +105,25 @@ test('a room that burns takes its messages and files with it when its time is up
   // A room made with the same name starts fresh, and stays.
   await create('burning');
   assert.equal((await (await join('burning', 'late')).until((m) => m.type === 'room-status')).burnsAt, undefined);
+});
+
+test('a private room only opens for people with its PIN', async () => {
+  const post = (action, pin) => call(`/api/room/diary/${action}`, { body: JSON.stringify({ pin }) });
+  assert.equal((await post('create', '12345')).status, 400);
+  const { key } = (await post('create', 'monkey7')).body;
+  assert.equal((await call('/api/room/diary/info', { method: 'GET' })).body.mayEnter, false);
+  assert.match((await (await join('diary', 'nosy')).until((m) => m.type === 'error')).message, /private/);
+  assert.equal((await upload('diary', 10)).status, 403);
+
+  assert.equal((await post('pin', 'monkey8')).status, 403);
+  assert.equal((await post('pin', 'monkey7')).body.key, key);
+  await (await join('diary', 'asha', key)).until((m) => m.type === 'history');
+  assert.equal((await upload('diary', 10, key)).status, 200);
+
+  // After 100 wrong ones, even the right one has to wait. The key still works.
+  await Promise.all(Array.from({ length: 99 }, () => post('pin', 'guess99')));
+  assert.equal((await post('pin', 'monkey7')).status, 429);
+  await (await join('diary', 'asha', key)).until((m) => m.type === 'history');
 });
 
 test('files only go into rooms that exist and are open, and can be read in parts', async () => {

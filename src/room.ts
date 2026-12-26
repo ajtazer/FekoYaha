@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Env, Message, WSMessage, RoomMetadata, MessageType, MessagePayload } from './types';
 import { uploadBudget } from './budget';
 import { FILE_KINDS, MAX_FILE_BYTES, cleanFileName, isRoomFileUrl } from './files';
@@ -14,6 +15,10 @@ const REFILL_MS = 2000;
 const LIST_UPDATE_MS = 10 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const BURN_AFTER_HOURS = [1, 24, 7 * 24];
+// Trying every six-digit PIN takes over a year at this rate.
+// ponytail: someone can use these up on purpose, and then nobody new gets in for
+// an hour. People who joined before have the key and aren't affected.
+const MAX_WRONG_PINS_PER_HOUR = 100;
 
 const UUID_REGEX = /^[0-9a-f-]{36}$/;
 
@@ -35,6 +40,14 @@ function pickLocation(raw: string | null): ClientLocation | null {
   }
 }
 
+// How to get into a private room. The PIN itself is never stored.
+interface Access {
+  key: string;
+  pinHash: string;
+}
+
+const hashPin = (key: string, pin: unknown) => createHash('sha256').update(key + pin).digest('hex');
+
 interface ConnectedClient {
   nickname: string;
   color: string;
@@ -55,6 +68,8 @@ export class Room implements DurableObject {
   private isLocked: boolean = false;
   // Whether R2 can have files of this room. Unknown for rooms older than this.
   private hasFiles?: boolean;
+  private access: Access | null = null;
+  private pinTries = { wrong: 0, until: 0 };
   private queue: Promise<void> = Promise.resolve();
   private listing: Promise<void> = Promise.resolve();
 
@@ -84,6 +99,8 @@ export class Room implements DurableObject {
       }
 
       this.hasFiles = await this.state.storage.get<boolean>('hasFiles');
+      this.access = (await this.state.storage.get<Access>('access')) ?? null;
+      this.pinTries = (await this.state.storage.get<typeof this.pinTries>('pinTries')) ?? this.pinTries;
 
       // Rooms used to keep the address and location of everyone who ever joined.
       if (await this.state.storage.get('allParticipants')) {
@@ -109,7 +126,12 @@ export class Room implements DurableObject {
     // Handle room info request
     if (url.pathname === '/info') {
       console.log(`[Room] Info requested - exists: ${this.metadata !== null}`);
-      return this.handleRoomInfo();
+      return this.handleRoomInfo(request.headers.get('X-Room-Key'));
+    }
+
+    // Trade a private room's PIN for its key
+    if (url.pathname === '/pin') {
+      return this.handlePin(request);
     }
 
     // A file is about to be stored, so there will be something to delete
@@ -205,6 +227,8 @@ export class Room implements DurableObject {
       this.metadata = null;
       this.isLocked = false;
       this.hasFiles = undefined;
+      this.access = null;
+      this.pinTries = { wrong: 0, until: 0 };
       await this.state.storage.deleteAlarm(); // deleteAll leaves it
       await this.state.storage.deleteAll();
       await this.env.KV.delete(`room:${keyword}`);
@@ -223,23 +247,47 @@ export class Room implements DurableObject {
     await uploadBudget(this.env).forget(keyword);
   }
 
-  private handleRoomInfo(): Response {
+  private mayEnter(key: string | null): boolean {
+    return !this.access || key === this.access.key;
+  }
+
+  private handleRoomInfo(key: string | null): Response {
     const exists = this.metadata !== null;
+    const mayEnter = this.mayEnter(key);
     return new Response(JSON.stringify({
       exists,
       keyword: this.metadata?.keyword || '',
       createdAt: this.metadata?.createdAt,
-      messageCount: this.messages.length,
+      messageCount: mayEnter ? this.messages.length : undefined,
       isLocked: this.isLocked,
+      mayEnter,
     }), {
       headers: { 'Content-Type': 'application/json' },
     });
   }
 
+  private async handlePin(request: Request): Promise<Response> {
+    const { pin } = await request.json() as { pin?: unknown };
+    const reply = (status: number, body: object) =>
+      new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+    if (!this.access) return reply(400, { error: 'This room has no PIN. Refresh the page.' });
+    if (Date.now() > this.pinTries.until) this.pinTries = { wrong: 0, until: Date.now() + HOUR_MS };
+    if (this.pinTries.wrong >= MAX_WRONG_PINS_PER_HOUR) {
+      return reply(429, { error: 'Too many wrong PINs. Try again in an hour.' });
+    }
+
+    if (hashPin(this.access.key, pin) === this.access.pinHash) return reply(200, { key: this.access.key });
+    this.pinTries.wrong++;
+    await this.state.storage.put('pinTries', this.pinTries);
+    return reply(403, { error: 'Wrong PIN' });
+  }
+
   private async handleCreate(request: Request): Promise<Response> {
     // Read this before looking at the metadata, or two people creating the same
     // room at the same moment would both get it.
-    const body = await request.json() as { keyword: string; burnAfterHours?: number };
+    const body = await request.json() as { keyword: string; burnAfterHours?: number; pin?: unknown };
+    const { burnAfterHours, pin } = body;
 
     if (this.metadata) {
       return new Response(JSON.stringify({ error: 'Room already exists' }), {
@@ -248,15 +296,22 @@ export class Room implements DurableObject {
       });
     }
 
-    const { burnAfterHours } = body;
-    if (burnAfterHours !== undefined && !BURN_AFTER_HOURS.includes(burnAfterHours)) {
-      return new Response(JSON.stringify({ error: 'A room can burn after 1, 24 or 168 hours' }), {
+    // Refused and not ignored: the room must not be less private than they think.
+    const problem = burnAfterHours !== undefined && !BURN_AFTER_HOURS.includes(burnAfterHours)
+      ? 'A room can burn after 1, 24 or 168 hours'
+      : pin !== undefined && (typeof pin !== 'string' || pin.length < 6 || pin.length > 32)
+        ? 'A PIN needs 6 to 32 characters'
+        : null;
+    if (problem) {
+      return new Response(JSON.stringify({ error: problem }), {
         status: 400,
         headers: { 'Content-Type': 'application/json' },
       });
     }
 
     const now = Date.now();
+    const key = crypto.randomUUID();
+    const access = pin ? { key, pinHash: hashPin(key, pin) } : null;
 
     const metadata: RoomMetadata = {
       keyword: body.keyword,
@@ -279,14 +334,17 @@ export class Room implements DurableObject {
     };
 
     if (metadata.burnsAt) await this.state.storage.setAlarm(metadata.burnsAt);
-    await this.state.storage.put({ metadata, messages: [systemMessage], isLocked: false, hasFiles: false });
+    await this.state.storage.put({
+      metadata, messages: [systemMessage], isLocked: false, hasFiles: false, ...(access && { access }),
+    });
     this.metadata = metadata;
     this.messages = [systemMessage];
     this.isLocked = false;
     this.hasFiles = false;
+    this.access = access;
     this.touch();
 
-    return new Response(JSON.stringify({ success: true, metadata: this.metadata }), {
+    return new Response(JSON.stringify({ success: true, metadata: this.metadata, key: access?.key }), {
       headers: { 'Content-Type': 'application/json' },
     });
   }
@@ -297,6 +355,7 @@ export class Room implements DurableObject {
 
     // A browser can't see why a connection was refused, so accept and explain.
     const refusal = !this.metadata ? 'This room does not exist or was deleted.'
+      : !this.mayEnter(url.searchParams.get('key')) ? 'This room is private. Open it again and enter its PIN.'
       : this.people().length >= MAX_CONNECTIONS ? 'This room is full right now. Try again later.'
       : null;
     if (refusal) {

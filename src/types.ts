@@ -82,6 +82,8 @@ export interface RoomInfoPayload {
   createdAt?: number;
   messageCount?: number;
   isLocked?: boolean;
+  // False when the room is private and the request didn't come with its key.
+  mayEnter?: boolean;
 }
 
 export interface ErrorPayload {
