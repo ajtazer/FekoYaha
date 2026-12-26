@@ -9,6 +9,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_TOTAL_BYTES = 8 * 1024 * MB;
 const MAX_ROOM_BYTES = 1024 * MB;
 const MAX_DAILY_BYTES = 500 * MB; // per address
+// Rooms that burn give their space back early, so it could be filled over and
+// over. This keeps R2's writes and look-ups under the free million a month.
+const MAX_DAILY_TOTAL_BYTES = 4 * 1024 * MB;
 const FILE_LIFETIME_MS = 7 * DAY_MS;
 
 // R2 meters writes too. Counting a tiny file as 256 KB makes the byte limits
@@ -33,6 +36,7 @@ export class UploadBudget extends DurableObject<Env> {
 
     const limits: [id: string, max: number, reason: string][] = [
       ['total', MAX_TOTAL_BYTES, 'FekoYaha is full right now. Files are cleared after 7 days, so try again later.'],
+      ['today', MAX_DAILY_TOTAL_BYTES, 'FekoYaha has taken all the files it can for today. Try again tomorrow.'],
       [`room:${room}`, MAX_ROOM_BYTES, 'This room is full (1 GB). Files are cleared after 7 days.'],
       [await this.addressId(address), MAX_DAILY_BYTES, 'Your network has used up its 500 MB of uploads for today. Try again tomorrow.'],
     ];
@@ -44,9 +48,9 @@ export class UploadBudget extends DurableObject<Env> {
   }
 
   // The upload failed, so give its space back. The attempt still counts a little
-  // towards the day's limit, because R2 may bill for it.
+  // towards the day's limits, because R2 may bill for it.
   async release(room: string, address: string, size: number): Promise<void> {
-    this.add(await this.addressId(address), charge(0) - charge(size));
+    for (const id of ['today', await this.addressId(address)]) this.add(id, charge(0) - charge(size));
     for (const id of ['total', `room:${room}`]) this.add(id, -charge(size));
   }
 

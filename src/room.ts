@@ -12,6 +12,8 @@ const MAX_CONNECTIONS = 200;
 const BURST = 20;
 const REFILL_MS = 2000;
 const LIST_UPDATE_MS = 10 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const BURN_AFTER_HOURS = [1, 24, 7 * 24];
 
 const UUID_REGEX = /^[0-9a-f-]{36}$/;
 
@@ -51,6 +53,8 @@ export class Room implements DurableObject {
   private messages: Message[] = [];
   private metadata: RoomMetadata | null = null;
   private isLocked: boolean = false;
+  // Whether R2 can have files of this room. Unknown for rooms older than this.
+  private hasFiles?: boolean;
   private queue: Promise<void> = Promise.resolve();
   private listing: Promise<void> = Promise.resolve();
 
@@ -79,6 +83,8 @@ export class Room implements DurableObject {
         this.isLocked = locked;
       }
 
+      this.hasFiles = await this.state.storage.get<boolean>('hasFiles');
+
       // Rooms used to keep the address and location of everyone who ever joined.
       if (await this.state.storage.get('allParticipants')) {
         await this.state.storage.delete('allParticipants');
@@ -88,6 +94,9 @@ export class Room implements DurableObject {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+
+    // The alarm can be late, and nobody gets to see a room after its time.
+    if (this.metadata?.burnsAt && Date.now() >= this.metadata.burnsAt) await this.alarm();
 
     // Log all Durable Object requests
     console.log(`[Room:${this.metadata?.keyword || 'new'}] ${request.method} ${url.pathname}`);
@@ -101,6 +110,15 @@ export class Room implements DurableObject {
     if (url.pathname === '/info') {
       console.log(`[Room] Info requested - exists: ${this.metadata !== null}`);
       return this.handleRoomInfo();
+    }
+
+    // A file is about to be stored, so there will be something to delete
+    if (url.pathname === '/expect-file') {
+      if (this.metadata && !this.hasFiles) {
+        this.hasFiles = true;
+        await this.state.storage.put('hasFiles', true);
+      }
+      return new Response(null, { status: 204 });
     }
 
     // Handle WebSocket upgrade
@@ -154,10 +172,7 @@ export class Room implements DurableObject {
 
         // Broadcast both a system message AND a status update
         this.announce(`Room has been ${this.isLocked ? 'locked (read-only)' : 'unlocked'} by admin`);
-        this.broadcast({
-          type: 'room-status',
-          payload: { isLocked: this.isLocked }
-        });
+        this.broadcast(this.status());
 
         return new Response(JSON.stringify({ success: true, isLocked: this.isLocked }));
 
@@ -170,8 +185,13 @@ export class Room implements DurableObject {
     }
   }
 
-  // Removes every trace of the room. Its place in the admin's list goes last, so
-  // when something fails halfway the room is still there to delete again.
+  // The room's time is up.
+  async alarm(): Promise<void> {
+    if (this.metadata?.burnsAt) await this.purge(this.metadata.keyword, 'This room has burned. Everything in it was deleted.');
+  }
+
+  // Removes every trace of the room. The files go first and its place in the
+  // admin's list goes last, so when something fails halfway it can be done again.
   // ponytail: a file that is still uploading is missed. It expires within 7 days.
   private async purge(keyword: string, reason: string): Promise<void> {
     await this.state.blockConcurrencyWhile(async () => {
@@ -179,17 +199,21 @@ export class Room implements DurableObject {
       this.state.getWebSockets().forEach(ws => {
         try { ws.close(1000, 'Room deleted'); } catch (e) { }
       });
+      await this.deleteFiles(keyword);
+      await this.listing;
       this.messages = [];
       this.metadata = null;
       this.isLocked = false;
+      this.hasFiles = undefined;
+      await this.state.storage.deleteAlarm(); // deleteAll leaves it
       await this.state.storage.deleteAll();
-      await this.deleteFiles(keyword);
-      await this.listing;
       await this.env.KV.delete(`room:${keyword}`);
     });
   }
 
   private async deleteFiles(keyword: string): Promise<void> {
+    // R2 charges for looking, and most rooms that burn never had a file.
+    if (this.hasFiles === false) return;
     let more = true;
     while (more) {
       const { objects, truncated } = await this.env.BUCKET.list({ prefix: `${keyword}/` });
@@ -215,11 +239,19 @@ export class Room implements DurableObject {
   private async handleCreate(request: Request): Promise<Response> {
     // Read this before looking at the metadata, or two people creating the same
     // room at the same moment would both get it.
-    const body = await request.json() as { keyword: string };
+    const body = await request.json() as { keyword: string; burnAfterHours?: number };
 
     if (this.metadata) {
       return new Response(JSON.stringify({ error: 'Room already exists' }), {
         status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    const { burnAfterHours } = body;
+    if (burnAfterHours !== undefined && !BURN_AFTER_HOURS.includes(burnAfterHours)) {
+      return new Response(JSON.stringify({ error: 'A room can burn after 1, 24 or 168 hours' }), {
+        status: 400,
         headers: { 'Content-Type': 'application/json' },
       });
     }
@@ -230,6 +262,7 @@ export class Room implements DurableObject {
       keyword: body.keyword,
       createdAt: now,
       lastActiveAt: 0,
+      burnsAt: burnAfterHours && now + burnAfterHours * HOUR_MS,
       settings: {
         maxMessages: 1000,
         maxFileSizeMB: 20,
@@ -245,10 +278,12 @@ export class Room implements DurableObject {
       timestamp: now,
     };
 
-    await this.state.storage.put({ metadata, messages: [systemMessage], isLocked: false });
+    if (metadata.burnsAt) await this.state.storage.setAlarm(metadata.burnsAt);
+    await this.state.storage.put({ metadata, messages: [systemMessage], isLocked: false, hasFiles: false });
     this.metadata = metadata;
     this.messages = [systemMessage];
     this.isLocked = false;
+    this.hasFiles = false;
     this.touch();
 
     return new Response(JSON.stringify({ success: true, metadata: this.metadata }), {
@@ -298,7 +333,7 @@ export class Room implements DurableObject {
     this.touch();
 
     // Initial signals
-    this.sendToClient(server, { type: 'room-status', payload: { isLocked: this.isLocked } });
+    this.sendToClient(server, this.status());
     this.sendToClient(server, {
       type: 'history',
       payload: { messages: this.messages.slice(-300) },
@@ -308,6 +343,10 @@ export class Room implements DurableObject {
     this.broadcastUsers();
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private status(): WSMessage {
+    return { type: 'room-status', payload: { isLocked: this.isLocked, burnsAt: this.metadata?.burnsAt } };
   }
 
   // For whoever is here right now. Storing these would push out real messages.

@@ -24,6 +24,13 @@ const COPY = {
   nickname: { icon: '👤', title: 'Choose a Nickname', text: 'This will be shown with your messages.' },
 } as const
 
+const BURN_AFTER = [
+  { hours: undefined, label: 'Never' },
+  { hours: 1, label: '1 hour' },
+  { hours: 24, label: '1 day' },
+  { hours: 7 * 24, label: '7 days' },
+]
+
 export function RoomGate({
   gate,
   defaultNickname,
@@ -37,7 +44,7 @@ export function RoomGate({
   gate: GateState
   defaultNickname: string
   defaultColor: string
-  onCreate: () => void
+  onCreate: (burnAfterHours?: number) => void
   onJoin: () => void
   onNickname: (nickname: string, color: string) => void
   // Only when changing the nickname later: the dialog can then be closed.
@@ -48,6 +55,8 @@ export function RoomGate({
   const [color, setColor] = useState(
     PALETTE.includes(defaultColor) ? defaultColor : PALETTE[Math.floor(Math.random() * PALETTE.length)],
   )
+
+  const [burnAfter, setBurnAfter] = useState<number>()
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -68,7 +77,23 @@ export function RoomGate({
         </DialogHeader>
 
         {gate.step === 'create' && (
-          <Button className="w-full rounded-xl font-semibold" size="lg" onClick={onCreate}>Create Room</Button>
+          <>
+            <fieldset>
+              <legend className="mb-2 w-full text-center text-sm">🔥 Burn everything in it after</legend>
+              <div className="flex justify-center gap-1.5">
+                {BURN_AFTER.map(({ hours, label }) => (
+                  <label
+                    key={label}
+                    className="cursor-pointer rounded-full border px-3 py-1.5 text-sm text-muted-foreground transition hover:text-foreground has-checked:border-primary has-checked:text-primary has-focus-visible:ring-2 has-focus-visible:ring-ring"
+                  >
+                    <input type="radio" name="burn" className="sr-only" checked={burnAfter === hours} onChange={() => setBurnAfter(hours)} />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <Button className="w-full rounded-xl font-semibold" size="lg" onClick={() => onCreate(burnAfter)}>Create Room</Button>
+          </>
         )}
         {gate.step === 'join' && (
           <Button className="w-full rounded-xl font-semibold" size="lg" onClick={onJoin}>Join Room</Button>

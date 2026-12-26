@@ -14,6 +14,7 @@ interface UseRoomResult {
   unsent: UnsentMessage[]
   users: Sender[]
   locked: boolean
+  burnsAt?: number
   deleted: string | null
   send: (type: MessageKind, content: string, extra?: { name?: string; size?: number }) => void
   retry: (id: string) => void
@@ -31,6 +32,7 @@ export function useRoom(keyword: string, nickname: string, color: string): UseRo
   const [unsent, setUnsent] = useState<UnsentMessage[]>([])
   const [users, setUsers] = useState<Sender[]>([])
   const [locked, setLocked] = useState(false)
+  const [burnsAt, setBurnsAt] = useState<number>()
   const [deleted, setDeleted] = useState<string | null>(null)
 
   // What the socket callbacks read; the state above is the copy on screen.
@@ -125,7 +127,9 @@ export function useRoom(keyword: string, nickname: string, color: string): UseRo
           break
         }
         case 'room-status': {
-          setLocked(Boolean((data.payload as { isLocked: boolean }).isLocked))
+          const payload = data.payload as { isLocked: boolean; burnsAt?: number }
+          setLocked(Boolean(payload.isLocked))
+          setBurnsAt(payload.burnsAt)
           break
         }
         case 'error': {
@@ -190,5 +194,5 @@ export function useRoom(keyword: string, nickname: string, color: string): UseRo
     updateUnsent((items) => items.filter((m) => m.id !== id))
   }, [updateUnsent])
 
-  return { status, messages, unsent, users, locked, deleted, send, retry, discard }
+  return { status, messages, unsent, users, locked, burnsAt, deleted, send, retry, discard }
 }

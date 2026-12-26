@@ -201,9 +201,10 @@ const routes = {
 
       // Create room
       if (parts[4] === 'create' && request.method === 'POST') {
+        const options = await request.json<{ burnAfterHours?: unknown }>().catch(() => null);
         const response = await room.fetch(new Request('http://room/create', {
           method: 'POST',
-          body: JSON.stringify({ keyword }),
+          body: JSON.stringify({ keyword, burnAfterHours: options?.burnAfterHours }),
           headers: { 'Content-Type': 'application/json' },
         }));
 
@@ -245,7 +246,9 @@ const routes = {
         if (!info.exists) return jsonError('This room does not exist or was deleted.', 404);
         if (info.isLocked) return jsonError('Room is read-only.', 403);
         const problem = await uploadBudget(env).reserve(keyword, address, size, dryRun);
-        return problem ? jsonError(problem, 507) : null;
+        if (problem) return jsonError(problem, 507);
+        if (!dryRun) await room.fetch(new Request('http://room/expect-file'));
+        return null;
       };
 
       // Step 1: check a file before uploading it, so that a refusal comes

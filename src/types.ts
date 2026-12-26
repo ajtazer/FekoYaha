@@ -18,6 +18,8 @@ export interface RoomMetadata {
   keyword: string;
   createdAt: number;
   lastActiveAt: number;
+  // When the room deletes itself. Most rooms don't.
+  burnsAt?: number;
   settings: RoomSettings;
 }
 
