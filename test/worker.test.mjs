@@ -54,19 +54,18 @@ async function join(room, nickname, { key = '', id = '' } = {}) {
 }
 const text = (content) => (m) => m.type === 'message' && m.payload.content === content;
 
-test('uploads stop at 500 MB a day per address, 1 GB per room, 4 GB a day and 8 GB in all', async () => {
+test('uploads stop at 500 MB a day per address, 1 GB per room, and 4 GB in all or in a day', async () => {
   for (let i = 0; i < 5; i++) assert.equal(await reserve('a', 'one', 100 * MB), null);
   assert.match(await reserve('b', 'one', 1), /500 MB of uploads for today/);
   for (let i = 0; i < 5; i++) assert.equal(await reserve('a', 'two', 100 * MB), null);
   assert.match(await reserve('a', 'three', 100 * MB), /room is full/);
   for (let i = 0; i < 30; i++) assert.equal(await reserve(`room${i}`, `person${i}`, 100 * MB), null);
+  assert.match(await reserve('c', 'four', 100 * MB), /FekoYaha is full/);
+  // Deleting a room frees its space, but the day's limit still counts its files.
+  await admin('room29', 'delete');
   assert.match(await reserve('c', 'four', 100 * MB), /all the files it can for today/);
   await call('/next-day');
-  for (let i = 30; i < 71; i++) {
-    if (i === 60) await call('/next-day');
-    assert.equal(await reserve(`room${i}`, `person${i}`, 100 * MB), null);
-  }
-  assert.match(await reserve('c', 'four', 100 * MB), /FekoYaha is full/);
+  assert.equal(await reserve('c', 'four', 100 * MB), null);
 });
 
 test('deleting a room removes its messages, its files and its place in the list', async () => {
