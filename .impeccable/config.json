@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-12-26T09:52:40.954Z",
+        "reason": "Agent: Inter was already this site's font at c5745da (index.html, app/index.css); the task was to self-host it, not to change it"
+      }
+    ]
+  }
+}
