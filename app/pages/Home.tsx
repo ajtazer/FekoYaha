@@ -59,7 +59,7 @@ export function Home() {
                 onClick={() => setKeyword(crypto.randomUUID().slice(-12))}
                 title="Pick a keyword nobody can guess"
                 aria-label="Pick a keyword nobody can guess"
-                className="shrink-0 rounded-full p-2 text-foreground/50 transition hover:text-primary"
+                className="-mx-1 shrink-0 rounded-full p-1.5 text-foreground/50 transition hover:text-primary"
               >
                 <Dices className="size-6" />
               </button>
