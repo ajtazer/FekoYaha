@@ -16,8 +16,12 @@ export async function getRoomInfo(keyword: string): Promise<RoomInfo> {
 
 // Creates the room (the original "Create Room" step). A 409 means someone else
 // created it a moment ago, which is fine: the room exists either way.
-export async function createRoom(keyword: string): Promise<void> {
-  const res = await fetch(apiUrl(`/api/room/${keyword}/create`), { method: 'POST' })
+export async function createRoom(keyword: string, burnAfterHours?: number): Promise<void> {
+  const res = await fetch(apiUrl(`/api/room/${keyword}/create`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ burnAfterHours }),
+  })
   if (res.ok || res.status === 409) return
   const data = await res.json().catch(() => ({}))
   throw new Error((data as { error?: string }).error || 'Failed to create room')

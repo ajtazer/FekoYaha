@@ -53,12 +53,18 @@ async function join(room, nickname) {
 }
 const text = (content) => (m) => m.type === 'message' && m.payload.content === content;
 
-test('uploads stop at 500 MB a day per address, 1 GB per room and 8 GB in all', async () => {
+test('uploads stop at 500 MB a day per address, 1 GB per room, 4 GB a day and 8 GB in all', async () => {
   for (let i = 0; i < 5; i++) assert.equal(await reserve('a', 'one', 100 * MB), null);
   assert.match(await reserve('b', 'one', 1), /500 MB of uploads for today/);
   for (let i = 0; i < 5; i++) assert.equal(await reserve('a', 'two', 100 * MB), null);
   assert.match(await reserve('a', 'three', 100 * MB), /room is full/);
-  for (let i = 0; i < 71; i++) assert.equal(await reserve(`room${i}`, `person${i}`, 100 * MB), null);
+  for (let i = 0; i < 30; i++) assert.equal(await reserve(`room${i}`, `person${i}`, 100 * MB), null);
+  assert.match(await reserve('c', 'four', 100 * MB), /all the files it can for today/);
+  await call('/next-day');
+  for (let i = 30; i < 71; i++) {
+    if (i === 60) await call('/next-day');
+    assert.equal(await reserve(`room${i}`, `person${i}`, 100 * MB), null);
+  }
   assert.match(await reserve('c', 'four', 100 * MB), /FekoYaha is full/);
 });
 
@@ -80,6 +86,25 @@ test('deleting a room removes its messages, its files and its place in the list'
   const { body } = await call('/api/admin/rooms', { method: 'GET', headers: { Authorization: 'test' } });
   assert.ok(!body.rooms.some((r) => r.keyword === room));
   assert.match((await (await join(room, 'late')).until((m) => m.type === 'error')).message, /does not exist/);
+});
+
+test('a room that burns takes its messages and files with it when its time is up', async () => {
+  const start = (room, burnAfterHours) => call(`/api/room/${room}/create`, { body: JSON.stringify({ burnAfterHours }) });
+  assert.equal((await start('oops', 5)).status, 400);
+  assert.equal((await start('burning', 1)).status, 200);
+  const { body: file } = await upload('burning', 1000);
+  const asha = await join('burning', 'asha');
+  const { burnsAt } = await asha.until((m) => m.type === 'room-status');
+  assert.ok(Math.abs(burnsAt - Date.now() - 3_600_000) < 60_000);
+
+  await call('/burning/almost-burned');
+  assert.match((await asha.until((m) => m.type === 'error')).message, /burned.*deleted/);
+  assert.equal((await call(file.fileUrl, { method: 'GET' })).status, 404);
+  assert.equal((await call('/api/room/burning/info', { method: 'GET' })).body.exists, false);
+
+  // A room made with the same name starts fresh, and stays.
+  await create('burning');
+  assert.equal((await (await join('burning', 'late')).until((m) => m.type === 'room-status')).burnsAt, undefined);
 });
 
 test('files only go into rooms that exist and are open, and can be read in parts', async () => {

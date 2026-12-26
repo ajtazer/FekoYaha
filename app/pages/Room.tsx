@@ -14,6 +14,25 @@ import { useLocalStorage } from '@/hooks/useLocalStorage'
 import { PALETTE, safeColor } from '@/lib/files'
 import { cn } from '@/lib/utils'
 
+function BurnCountdown({ burnsAt }: { burnsAt: number }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+
+  const seconds = Math.max(0, Math.ceil((burnsAt - now) / 1000))
+  const [days, hours, minutes] = [seconds / 86_400, (seconds / 3600) % 24, (seconds / 60) % 60].map(Math.floor)
+  return (
+    <span
+      title={`Everything in this room is deleted on ${new Date(burnsAt).toLocaleString()}`}
+      className="shrink-0 rounded-full bg-orange-500/15 px-2 py-0.5 text-xs tabular-nums text-orange-300"
+    >
+      🔥 {days ? `${days}d ${hours}h` : hours ? `${hours}h ${minutes}m` : minutes ? `${minutes}m` : `${seconds}s`}
+    </span>
+  )
+}
+
 export function Room({ keyword }: { keyword: string }) {
   const navigate = useNavigate()
   const [savedNick, setSavedNick] = useLocalStorage('fekoyaha_nickname')
@@ -41,10 +60,10 @@ export function Room({ keyword }: { keyword: string }) {
   // After create/join, a returning visitor goes straight in; a new one picks a nickname.
   const enter = () => setGate({ step: savedNick.trim() ? 'joined' : 'nickname' })
 
-  const onCreate = async () => {
+  const onCreate = async (burnAfterHours?: number) => {
     setGate({ step: 'creating' })
     try {
-      await createRoom(keyword)
+      await createRoom(keyword, burnAfterHours)
       enter()
     } catch (err) {
       setGate({ step: 'error', message: err instanceof Error ? err.message : 'Failed to create room' })
@@ -76,7 +95,7 @@ export function Room({ keyword }: { keyword: string }) {
   const joined = gate.step === 'joined'
   const nickname = joined ? savedNick.trim() : ''
   const color = safeColor(savedColor, PALETTE[0])
-  const { status, messages, unsent, users, locked, deleted, send, retry, discard } = useRoom(keyword, nickname, color)
+  const { status, messages, unsent, users, locked, burnsAt, deleted, send, retry, discard } = useRoom(keyword, nickname, color)
   const canPost = joined && !locked
 
   useEffect(() => {
@@ -166,10 +185,11 @@ export function Room({ keyword }: { keyword: string }) {
           <span className="text-xl leading-none" aria-hidden>📡</span>
           <h1 className="truncate text-lg font-bold">{keyword}</h1>
           {locked && (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-400">
-              <Lock className="size-3" /> read-only
+            <span title="read-only" className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-400">
+              <Lock className="size-3" /> <span className="max-sm:sr-only">read-only</span>
             </span>
           )}
+          {burnsAt && <BurnCountdown burnsAt={burnsAt} />}
         </div>
         <Button variant="outline" size="sm" className="shrink-0 rounded-xl" onClick={copyLink} title="Copy room link">
           {copied ? <Check className="size-4 text-emerald-400" /> : <Copy className="size-4" />}
@@ -177,7 +197,7 @@ export function Room({ keyword }: { keyword: string }) {
         </Button>
         <div className="flex shrink-0 items-center gap-1.5 rounded-full bg-muted/40 px-3 py-1.5 text-xs">
           <span className={cn('size-2 rounded-full', status === 'open' ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse')} />
-          <span>{joined && status !== 'open' ? 'Connecting…' : `${users.length} online`}</span>
+          {joined && status !== 'open' ? 'Connecting…' : <span>{users.length}<span className="max-[400px]:sr-only"> online</span></span>}
         </div>
       </header>
 

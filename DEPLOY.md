@@ -78,7 +78,7 @@ Cloudflare's free plan. They count per visitor address where it says so.
 | What | Limit | Where |
 |---|---|---|
 | Stored files | 8 GB in all, 1 GB per room, deleted after 7 days | `src/budget.ts` |
-| Uploads | 100 MB per file, 500 MB a day per address | `src/files.ts`, `src/budget.ts` |
+| Uploads | 100 MB per file, 500 MB a day per address, 4 GB a day in all | `src/files.ts`, `src/budget.ts` |
 | Messages | 10,000 characters; the newest 1,000 (or 1.8 MB) are kept | `src/room.ts` |
 | Sending | 20 at once, then one every 2 seconds; 300 a minute per address | `src/room.ts`, `wrangler.toml` |
 | People | 200 connections per room | `src/room.ts` |
