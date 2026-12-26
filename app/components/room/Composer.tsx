@@ -13,6 +13,7 @@ const PASTE_EXT: Record<string, string> = {
 
 export function Composer({
   keyword,
+  roomKey,
   nickname,
   color,
   disabled,
@@ -21,6 +22,7 @@ export function Composer({
   onRename,
 }: {
   keyword: string
+  roomKey: string
   nickname: string
   color: string
   disabled: boolean
@@ -80,7 +82,7 @@ export function Composer({
     if (pending) {
       try {
         setProgress(0)
-        const result = await uploadFile(keyword, pending, setProgress)
+        const result = await uploadFile(keyword, roomKey, pending, setProgress)
         onSend(result.kind, result.fileUrl, { name: result.name, size: result.size })
         clearPending()
       } catch (err) {

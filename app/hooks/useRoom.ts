@@ -26,7 +26,7 @@ const PING_EVERY = 25_000
 const REPLY_WITHIN = 10_000
 const CONNECT_WITHIN = 20_000
 
-export function useRoom(keyword: string, nickname: string, color: string): UseRoomResult {
+export function useRoom(keyword: string, roomKey: string, nickname: string, color: string): UseRoomResult {
   const [status, setStatus] = useState<ConnectionState>('connecting')
   const [messages, setMessages] = useState<Message[]>([])
   const [unsent, setUnsent] = useState<UnsentMessage[]>([])
@@ -78,7 +78,7 @@ export function useRoom(keyword: string, nickname: string, color: string): UseRo
       clearTimeout(retryTimer)
       retryTimer = undefined
       ws = new WebSocket(wsUrl(
-        `/api/room/${keyword}/ws?nickname=${encodeURIComponent(nickname)}&color=${encodeURIComponent(color)}`,
+        `/api/room/${keyword}/ws?nickname=${encodeURIComponent(nickname)}&color=${encodeURIComponent(color)}&key=${roomKey}`,
       ))
       ws.onmessage = onMessage
       ws.onclose = lost
@@ -134,7 +134,8 @@ export function useRoom(keyword: string, nickname: string, color: string): UseRo
         }
         case 'error': {
           const { message = '', id } = data.payload as { message?: string; id?: string }
-          if (/deleted/i.test(message)) {
+          // Private: it was deleted while we were away, and someone made a new one.
+          if (/deleted|private/i.test(message)) {
             over = true
             setDeleted(message)
           } else if (unsentRef.current.some((m) => m.id === id)) {
@@ -176,7 +177,7 @@ export function useRoom(keyword: string, nickname: string, color: string): UseRo
       ws.onmessage = ws.onclose = null
       ws.close()
     }
-  }, [keyword, nickname, color, updateUnsent])
+  }, [keyword, roomKey, nickname, color, updateUnsent])
 
   const send = useCallback<UseRoomResult['send']>((type, content, extra) => {
     const message = { id: crypto.randomUUID(), type, content, sender: { nickname, color }, timestamp: Date.now(), ...extra }

@@ -20,6 +20,8 @@ export interface RoomInfo {
   keyword: string
   createdAt?: number
   messageCount?: number
+  // False when the room asks for a PIN and this browser hasn't entered it yet.
+  mayEnter?: boolean
 }
 
 export interface UploadResult {

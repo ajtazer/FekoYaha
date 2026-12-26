@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowRight, Database, Image, MessageSquare, Monitor } from 'lucide-react'
+import { ArrowRight, Database, Dices, Image, MessageSquare, Monitor } from 'lucide-react'
 import { toast } from 'sonner'
 import { Logo } from '@/components/Logo'
 import { KEYWORD_REGEX } from '@/lib/config'
@@ -54,6 +54,15 @@ export function Home() {
                 maxLength={32}
                 className="w-0 min-w-0 flex-1 bg-transparent py-3 text-base text-foreground outline-none placeholder:text-foreground/40 sm:text-[1.1rem]"
               />
+              <button
+                type="button"
+                onClick={() => setKeyword(crypto.randomUUID().slice(-12))}
+                title="Pick a keyword nobody can guess"
+                aria-label="Pick a keyword nobody can guess"
+                className="shrink-0 rounded-full p-2 text-foreground/50 transition hover:text-primary"
+              >
+                <Dices className="size-6" />
+              </button>
               <button
                 type="submit"
                 aria-label="Enter room"

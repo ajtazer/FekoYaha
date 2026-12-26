@@ -82,7 +82,8 @@ Cloudflare's free plan. They count per visitor address where it says so.
 | Messages | 10,000 characters; the newest 1,000 (or 1.8 MB) are kept | `src/room.ts` |
 | Sending | 20 at once, then one every 2 seconds; 300 a minute per address | `src/room.ts`, `wrangler.toml` |
 | People | 200 connections per room | `src/room.ts` |
-| Joining; creating, uploading, admin | 120; 30 each, a minute per address | `wrangler.toml` |
+| PINs | 6 to 32 characters; 100 wrong ones an hour per room | `src/room.ts` |
+| Joining; creating, uploading, PINs, admin | 120; 30 each, a minute per address | `wrangler.toml` |
 
 The first upload after a deploy starts the daily clean-up, which deletes every
 file that is older than 7 days. To have R2 do that as well, in case the Worker

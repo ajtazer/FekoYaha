@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './types';
 
@@ -112,7 +113,6 @@ export class UploadBudget extends DurableObject<Env> {
       salt = crypto.randomUUID();
       await this.ctx.storage.put('salt', salt);
     }
-    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + address));
-    return 'from:' + btoa(String.fromCharCode(...new Uint8Array(hash)));
+    return 'from:' + createHash('sha256').update(salt + address).digest('hex');
   }
 }
