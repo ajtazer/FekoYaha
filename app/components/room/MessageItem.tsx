@@ -1,6 +1,7 @@
 import type { MouseEvent, ReactNode } from 'react'
-import { Clock, Copy, Download, FileText } from 'lucide-react'
+import { Clock, Copy, Download, FileText, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { Face } from '@/components/room/People'
 import { apiUrl } from '@/lib/config'
 import { displayName, FILE_LIFETIME_MS, formatFileSize, isFileUrl, safeColor } from '@/lib/files'
 import { cn } from '@/lib/utils'
@@ -110,12 +111,17 @@ export function MessageItem({
   own,
   grouped,
   onImage,
+  onDelete,
+  newest,
   unsent,
 }: {
   msg: Message
   own: boolean
   grouped: boolean
   onImage: (url: string) => void
+  onDelete?: () => void
+  // Of the ones you can delete
+  newest: boolean
   // Set until the server has confirmed the message.
   unsent?: { failed?: string; onRetry: () => void; onDiscard: () => void }
 }) {
@@ -128,7 +134,6 @@ export function MessageItem({
   }
 
   const color = safeColor(msg.sender.color)
-  const initial = msg.sender.nickname.charAt(0).toUpperCase() || '?'
   const isFile = msg.type !== 'text' && isFileUrl(msg.content)
 
   const onTap = (e: MouseEvent) => {
@@ -138,17 +143,9 @@ export function MessageItem({
 
   return (
     <div className={cn('flex gap-2.5', own ? 'flex-row-reverse' : 'flex-row', grouped ? 'mt-0.5' : 'mt-3')}>
-      <div className="w-8 shrink-0">
-        {!grouped && (
-          <span
-            className="grid size-8 place-items-center rounded-full text-sm font-semibold text-background"
-            style={{ background: color }}
-          >
-            {initial}
-          </span>
-        )}
-      </div>
-      <div className={cn('flex min-w-0 max-w-[82%] flex-col', own ? 'items-end' : 'items-start')}>
+      <div className="w-8 shrink-0">{!grouped && <Face sender={msg.sender} />}</div>
+      {/* Your own leave room for the button beside them, also on a phone */}
+      <div className={cn('flex min-w-0 max-w-[82%] flex-col', own ? 'items-end max-sm:max-w-[calc(100%-4.5rem)]' : 'items-start')}>
         {!grouped && (
           <div className={cn('mb-1 flex items-baseline gap-2', own && 'flex-row-reverse')}>
             <span className="text-sm font-semibold" style={{ color }}>
@@ -175,13 +172,24 @@ export function MessageItem({
             )}
           </div>
           {/* Beside the bubble, so nothing moves when it comes and goes */}
-          <span className={cn('absolute top-1/2 -translate-y-1/2', own ? 'right-full mr-1' : 'left-full ml-1')}>
-            {unsent ? (
-              !unsent.failed && (
-                <Clock className="size-3.5 animate-rise text-muted-foreground" style={{ animationDelay: '1s' }} role="img" aria-label="Sending" />
-              )
-            ) : !isFile && (
-              // Not a Tab stop: that would put hundreds before the message box.
+          <span className={cn('absolute top-1/2 flex -translate-y-1/2 items-center', own ? 'right-full sm:mr-1' : 'left-full ml-1')}>
+            {unsent && !unsent.failed && (
+              <Clock className="mr-1 size-3.5 animate-rise text-muted-foreground" style={{ animationDelay: '1s' }} role="img" aria-label="Sending" />
+            )}
+            {onDelete && (
+              // A Tab stop only on the newest, or hundreds would come before the message box.
+              <button
+                type="button"
+                tabIndex={newest ? 0 : -1}
+                onClick={onDelete}
+                aria-label="Delete for everyone"
+                title="Delete for everyone"
+                className="rounded-md p-1.5 text-muted-foreground opacity-0 transition hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-50"
+              >
+                <Trash2 className="size-3.5" />
+              </button>
+            )}
+            {!unsent && !isFile && (
               // No room for it on a phone, where you tap the message instead.
               <button
                 type="button"

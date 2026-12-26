@@ -34,6 +34,8 @@ export type MessageType = 'text' | 'image' | 'video' | 'audio' | 'pdf' | 'file' 
 export interface Sender {
   nickname: string;
   color: string;
+  // The same for everything one browser sends to a room. Older messages have none.
+  id?: string;
 }
 
 export interface Message {
@@ -49,7 +51,7 @@ export interface Message {
 
 // WebSocket message payloads
 export interface WSMessage {
-  type: 'join' | 'leave' | 'message' | 'history' | 'users' | 'error' | 'room-info' | 'room-status' | 'ping' | 'pong';
+  type: 'join' | 'leave' | 'message' | 'history' | 'delete' | 'removed' | 'users' | 'error' | 'room-info' | 'room-status' | 'ping' | 'pong';
   payload?: unknown;
 }
 
@@ -69,6 +71,8 @@ export interface MessagePayload {
 
 export interface HistoryPayload {
   messages: Message[];
+  // The sender ID of whoever this is sent to.
+  you?: string;
 }
 
 export interface UsersPayload {

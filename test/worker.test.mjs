@@ -37,8 +37,8 @@ const upload = (room, bytes, key = '') => call(`/api/room/${room}/upload-file`, 
 const reserve = async (room, address, size) => (await call('/reserve', { body: JSON.stringify({ room, address, size }) })).body;
 
 // Connects and collects what arrives. until() waits for a message that matches.
-async function join(room, nickname, key = '') {
-  const socket = new WebSocket(`ws://${worker.address}:${worker.port}/api/room/${room}/ws?nickname=${nickname}&key=${key}`);
+async function join(room, nickname, { key = '', id = '' } = {}) {
+  const socket = new WebSocket(`ws://${worker.address}:${worker.port}/api/room/${room}/ws?nickname=${nickname}&key=${key}&id=${id}`);
   const got = [];
   let check = () => {};
   socket.onmessage = (event) => { got.push(JSON.parse(event.data)); check(); };
@@ -47,9 +47,10 @@ async function join(room, nickname, key = '') {
     check = () => { const found = got.find(matches); if (found) { clearTimeout(timer); resolve(found.payload); } };
     check();
   });
-  const send = (content, id = crypto.randomUUID()) => { socket.send(JSON.stringify({ type: 'message', payload: { content, id } })); return id; };
+  const send = (content, id = crypto.randomUUID(), type = 'text') => { socket.send(JSON.stringify({ type: 'message', payload: { content, id, type } })); return id; };
+  const remove = (id) => socket.send(JSON.stringify({ type: 'delete', payload: { id } }));
   await until((m) => m.type === 'users' || m.type === 'error');
-  return { got, until, send, close: () => socket.close() };
+  return { got, until, send, remove, close: () => socket.close() };
 }
 const text = (content) => (m) => m.type === 'message' && m.payload.content === content;
 
@@ -117,13 +118,13 @@ test('a private room only opens for people with its PIN', async () => {
 
   assert.equal((await post('pin', 'monkey8')).status, 403);
   assert.equal((await post('pin', 'monkey7')).body.key, key);
-  await (await join('diary', 'asha', key)).until((m) => m.type === 'history');
+  await (await join('diary', 'asha', { key })).until((m) => m.type === 'history');
   assert.equal((await upload('diary', 10, key)).status, 200);
 
   // After 100 wrong ones, even the right one has to wait. The key still works.
   await Promise.all(Array.from({ length: 99 }, () => post('pin', 'guess99')));
   assert.equal((await post('pin', 'monkey7')).status, 429);
-  await (await join('diary', 'asha', key)).until((m) => m.type === 'history');
+  await (await join('diary', 'asha', { key })).until((m) => m.type === 'history');
 });
 
 test('files only go into rooms that exist and are open, and can be read in parts', async () => {
@@ -151,6 +152,34 @@ test('a message sent twice is posted once, and one that is refused says which', 
   assert.equal(bilal.got.filter(text('hello')).length, 1);
   asha.close();
   assert.equal((await bilal.until((m) => m.type === 'users' && m.payload.count === 1 && bilal.got.indexOf(m) > 2)).count, 1);
+});
+
+test('people can only delete their own messages, whatever nickname they use', async () => {
+  const room = await create('mine');
+  const id = crypto.randomUUID();
+  const asha = await join(room, 'asha', { id });
+  const impostor = await join(room, 'asha');
+  const { body: file } = await upload(room, 1000);
+  const said = asha.send('oops');
+  const sent = asha.send(file.fileUrl, undefined, 'image');
+  await impostor.until(text(file.fileUrl));
+
+  impostor.remove(said);
+  assert.equal((await impostor.until((m) => m.type === 'error')).id, said);
+  // Later, in another tab
+  const { you, messages } = await asha.until((m) => m.type === 'history');
+  assert.deepEqual([you.length, messages.length], [16, 1]);
+  const again = await join(room, 'asha2', { id });
+  assert.equal((await again.until((m) => m.type === 'history')).you, you);
+  for (const one of [said, sent]) {
+    again.remove(one);
+    await impostor.until((m) => m.type === 'removed' && m.payload.id === one);
+  }
+  assert.equal((await call(file.fileUrl, { method: 'GET' })).status, 404);
+  assert.equal((await (await join(room, 'late')).until((m) => m.type === 'history')).messages.length, 1);
+  // Nobody else learns the ID, and the public one can't be used in its place.
+  assert.ok(!JSON.stringify(impostor.got).includes(id));
+  assert.notEqual((await (await join(await create('other'), 'asha', { id })).until((m) => m.type === 'history')).you, you);
 });
 
 test('one address can only try 30 passwords a minute', async () => {

@@ -49,6 +49,7 @@ interface Access {
 const hashPin = (key: string, pin: unknown) => createHash('sha256').update(key + pin).digest('hex');
 
 interface ConnectedClient {
+  id: string;
   nickname: string;
   color: string;
   joinedAt: number;
@@ -367,7 +368,8 @@ export class Room implements DurableObject {
 
     // Get metadata. Nickname and color come straight from the URL; clients put
     // the color into style attributes, so only a plain hex color is accepted.
-    const nickname = (url.searchParams.get('nickname') || '').trim().slice(0, 32) || 'Anonymous';
+    const typed = (url.searchParams.get('nickname') || '').trim().slice(0, 32);
+    const nickname = !typed || /^system$/i.test(typed) ? 'Anonymous' : typed;
     const requestedColor = url.searchParams.get('color') || '';
     const color = /^#[0-9a-fA-F]{6}$/.test(requestedColor) ? requestedColor : this.generateColor();
     const ip = (request.headers.get('X-Client-IP') || 'unknown').slice(0, 64);
@@ -377,7 +379,15 @@ export class Room implements DurableObject {
     // which makes the WebSocket upgrade throw and the visitor can't join.
     const cf = pickLocation(request.headers.get('X-Client-CF'));
 
+    // The browser's ID proves which messages are its own, so nobody else may see
+    // it. They see this, which is a different one in every room.
+    const secret = url.searchParams.get('id') || '';
+    const id = createHash('sha256')
+      .update((UUID_REGEX.test(secret) ? secret : crypto.randomUUID()) + this.metadata?.keyword)
+      .digest('hex').slice(0, 16);
+
     const meta: ConnectedClient = {
+      id,
       nickname,
       color,
       joinedAt: Date.now(),
@@ -395,7 +405,7 @@ export class Room implements DurableObject {
     this.sendToClient(server, this.status());
     this.sendToClient(server, {
       type: 'history',
-      payload: { messages: this.messages.slice(-300) },
+      payload: { messages: this.messages.slice(-300), you: id },
     });
 
     this.announce(`${nickname} joined the room`);
@@ -446,11 +456,14 @@ export class Room implements DurableObject {
       reject("You're sending messages too fast. Wait a few seconds.");
     } else if (!data) {
       reject("That message is too long or can't be read.");
-    } else if (data.type === 'message') {
+    } else if (data.type === 'message' || data.type === 'delete') {
+      const isDelete = data.type === 'delete';
       // One at a time, so messages stay in order.
-      this.queue = this.queue.then(() => this.handleMessage(ws, meta, id, payload, reject)).catch((error) => {
-        console.error('[Room] Message not saved:', error);
-        reject("Your message couldn't be saved. Please try again.");
+      this.queue = this.queue.then(() => isDelete
+        ? this.handleDelete(ws, meta, id, reject)
+        : this.handleMessage(ws, meta, id, payload, reject)).catch((error) => {
+        console.error(`[Room] Message not ${isDelete ? 'deleted' : 'saved'}:`, error);
+        reject(`Your message couldn't be ${isDelete ? 'deleted' : 'saved'}. Please try again.`);
       });
       await this.queue;
     }
@@ -524,7 +537,7 @@ export class Room implements DurableObject {
       id,
       type: type as MessageType,
       content,
-      sender: { nickname: meta.nickname, color: meta.color },
+      sender: { nickname: meta.nickname, color: meta.color, id: meta.id },
       timestamp: Date.now(),
     };
 
@@ -544,6 +557,26 @@ export class Room implements DurableObject {
     this.touch();
     await this.saveMessages([...this.messages, message]);
     this.broadcast({ type: 'message', payload: message });
+  }
+
+  // Deletes someone's own message for everyone, and its file.
+  // ponytail: the file's space is only free again after the daily clean-up.
+  private async handleDelete(ws: WebSocket, meta: ConnectedClient, id: string, reject: (reason: string) => void): Promise<void> {
+    const removed: WSMessage = { type: 'removed', payload: { id } };
+    const message = this.messages.find((m) => m.id === id);
+    if (!message) {
+      this.sendToClient(ws, removed); // it was already gone
+      return;
+    }
+    if (message.sender.id !== meta.id || this.isLocked) {
+      reject(this.isLocked ? 'Room is read-only.' : 'You can only delete your own messages.');
+      return;
+    }
+
+    if (message.type !== 'text') await this.env.BUCKET.delete(message.content.slice('/files/'.length));
+    if (!this.metadata) return; // the room was deleted meanwhile
+    await this.saveMessages(this.messages.filter((m) => m.id !== id));
+    this.broadcast(removed);
   }
 
   // Drops the oldest messages until the rest fit, and stores them before showing
@@ -597,7 +630,7 @@ export class Room implements DurableObject {
   }
 
   private broadcastUsers(): void {
-    const users = this.people().map(({ nickname, color }) => ({ nickname, color }));
+    const users = this.people().map(({ nickname, color, id }) => ({ nickname, color, id }));
 
     this.broadcast({
       type: 'users',
