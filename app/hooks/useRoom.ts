@@ -13,12 +13,14 @@ interface UseRoomResult {
   messages: Message[]
   unsent: UnsentMessage[]
   users: Sender[]
+  you?: string
   locked: boolean
   burnsAt?: number
   deleted: string | null
   send: (type: MessageKind, content: string, extra?: { name?: string; size?: number }) => void
   retry: (id: string) => void
   discard: (id: string) => void
+  remove: (id: string) => void
 }
 
 const MAX_RENDERED = 500
@@ -26,11 +28,23 @@ const PING_EVERY = 25_000
 const REPLY_WITHIN = 10_000
 const CONNECT_WITHIN = 20_000
 
+// Proves which messages are yours, also after a reload. Nobody else gets to see it.
+function loadBrowserId(): string {
+  let id = ''
+  try {
+    id = localStorage.getItem('fekoyaha_id') ?? ''
+    if (!id) localStorage.setItem('fekoyaha_id', (id = crypto.randomUUID()))
+  } catch { /* storage is blocked, so it lasts until you leave the room */ }
+  return id || crypto.randomUUID()
+}
+
 export function useRoom(keyword: string, roomKey: string, nickname: string, color: string): UseRoomResult {
   const [status, setStatus] = useState<ConnectionState>('connecting')
   const [messages, setMessages] = useState<Message[]>([])
   const [unsent, setUnsent] = useState<UnsentMessage[]>([])
   const [users, setUsers] = useState<Sender[]>([])
+  const [browserId] = useState(loadBrowserId)
+  const [you, setYou] = useState<string>()
   const [locked, setLocked] = useState(false)
   const [burnsAt, setBurnsAt] = useState<number>()
   const [deleted, setDeleted] = useState<string | null>(null)
@@ -42,8 +56,12 @@ export function useRoom(keyword: string, roomKey: string, nickname: string, colo
     setUnsent(unsentRef.current)
   }, [])
 
-  // Sends a message if we are in the room. If not, joining sends it.
-  const transmitRef = useRef<((message: UnsentMessage) => void) | null>(null)
+  // Null while we aren't in the room.
+  const emitRef = useRef<((type: string, payload: object) => void) | null>(null)
+  // If we aren't in the room, joining sends it.
+  const transmit = useCallback(({ id, type, content, name, size }: UnsentMessage) => {
+    emitRef.current?.('message', { id, type, content, name, size })
+  }, [])
 
   useEffect(() => {
     if (!keyword || !nickname) return
@@ -56,7 +74,7 @@ export function useRoom(keyword: string, roomKey: string, nickname: string, colo
 
     const lost = () => {
       clearTimeout(replyTimer)
-      transmitRef.current = null
+      emitRef.current = null
       if (over) return
       setStatus('connecting')
       retryTimer = setTimeout(connect, Math.min(1000 * 2 ** retries, 15_000))
@@ -78,7 +96,7 @@ export function useRoom(keyword: string, roomKey: string, nickname: string, colo
       clearTimeout(retryTimer)
       retryTimer = undefined
       ws = new WebSocket(wsUrl(
-        `/api/room/${keyword}/ws?nickname=${encodeURIComponent(nickname)}&color=${encodeURIComponent(color)}&key=${roomKey}`,
+        `/api/room/${keyword}/ws?nickname=${encodeURIComponent(nickname)}&color=${encodeURIComponent(color)}&id=${browserId}&key=${roomKey}`,
       ))
       ws.onmessage = onMessage
       ws.onclose = lost
@@ -96,19 +114,20 @@ export function useRoom(keyword: string, roomKey: string, nickname: string, colo
       switch (data.type) {
         // The first one means we are in.
         case 'history': {
-          const history = (data.payload as { messages: Message[] }).messages ?? []
+          const { messages: history = [], you: id } = data.payload as { messages?: Message[]; you?: string }
           setMessages(history.slice(-MAX_RENDERED))
+          if (id) setYou(id)
           setStatus('open')
           retries = 0
-          transmitRef.current = ({ id, type, content, name, size }) => {
-            ws.send(JSON.stringify({ type: 'message', payload: { id, type, content, name, size } }))
+          emitRef.current = (type, payload) => {
+            ws.send(JSON.stringify({ type, payload }))
             expectReply()
           }
           // Some may have arrived just before the connection dropped. The server
           // ignores an ID it already has, so sending the rest again is safe.
           const arrived = new Set(history.map((m) => m.id))
           updateUnsent((items) => items.filter((m) => !arrived.has(m.id)))
-          unsentRef.current.filter((m) => !m.failed).forEach(transmitRef.current)
+          unsentRef.current.filter((m) => !m.failed).forEach(transmit)
           break
         }
         case 'message': {
@@ -119,6 +138,11 @@ export function useRoom(keyword: string, roomKey: string, nickname: string, colo
             const next = [...prev, msg]
             return next.length > MAX_RENDERED ? next.slice(-MAX_RENDERED) : next
           })
+          break
+        }
+        case 'removed': {
+          const { id } = data.payload as { id: string }
+          setMessages((prev) => prev.filter((m) => m.id !== id))
           break
         }
         case 'users': {
@@ -149,7 +173,7 @@ export function useRoom(keyword: string, roomKey: string, nickname: string, colo
     }
 
     const check = (within?: number) => {
-      if (!transmitRef.current) return
+      if (!emitRef.current) return
       ws.send(JSON.stringify({ type: 'ping' }))
       expectReply(within)
     }
@@ -168,7 +192,7 @@ export function useRoom(keyword: string, roomKey: string, nickname: string, colo
 
     return () => {
       over = true
-      transmitRef.current = null
+      emitRef.current = null
       clearInterval(pingTimer)
       clearTimeout(retryTimer)
       clearTimeout(replyTimer)
@@ -177,23 +201,25 @@ export function useRoom(keyword: string, roomKey: string, nickname: string, colo
       ws.onmessage = ws.onclose = null
       ws.close()
     }
-  }, [keyword, roomKey, nickname, color, updateUnsent])
+  }, [keyword, roomKey, browserId, nickname, color, transmit, updateUnsent])
 
   const send = useCallback<UseRoomResult['send']>((type, content, extra) => {
-    const message = { id: crypto.randomUUID(), type, content, sender: { nickname, color }, timestamp: Date.now(), ...extra }
+    const message = { id: crypto.randomUUID(), type, content, sender: { nickname, color, id: you }, timestamp: Date.now(), ...extra }
     updateUnsent((items) => [...items, message])
-    transmitRef.current?.(message)
-  }, [nickname, color, updateUnsent])
+    transmit(message)
+  }, [nickname, color, you, transmit, updateUnsent])
 
   const retry = useCallback((id: string) => {
     updateUnsent((items) => items.map((m) => (m.id === id ? { ...m, failed: undefined } : m)))
     const message = unsentRef.current.find((m) => m.id === id)
-    if (message) transmitRef.current?.(message)
-  }, [updateUnsent])
+    if (message) transmit(message)
+  }, [transmit, updateUnsent])
 
   const discard = useCallback((id: string) => {
     updateUnsent((items) => items.filter((m) => m.id !== id))
   }, [updateUnsent])
 
-  return { status, messages, unsent, users, locked, burnsAt, deleted, send, retry, discard }
+  const remove = useCallback((id: string) => emitRef.current?.('delete', { id }), [])
+
+  return { status, messages, unsent, users, you, locked, burnsAt, deleted, send, retry, discard, remove }
 }

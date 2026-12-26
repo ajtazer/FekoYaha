@@ -52,6 +52,11 @@ export const PALETTE = [
   '#f472b6', '#fb7185', '#fbbf24', '#34d399', '#4ade80',
 ]
 
+// Everyone's face comes from their browser and not from their nickname, so two
+// people with the same one rarely look the same.
+const ANIMALS = [...'🐶🐱🐭🐹🐰🦊🐻🐼🐨🐯🦁🐮🐷🐸🐵🐔🐧🐦🐤🦆🦅🦉🦇🐺🐗🐴🦄🐝🐛🦋🐌🐞🐢🐍🦎🐙🦑🦐🦀🐡🐠🐬🐳🦈🐊🐘🦒🦔']
+export const animalFor = (id: string) => ANIMALS[parseInt(id.slice(0, 8), 16) % ANIMALS.length]
+
 export function kindFromMessage(type: MessageKind): FileKind | null {
   if (type === 'text' || type === 'system') return null
   return type

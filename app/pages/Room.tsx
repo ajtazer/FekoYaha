@@ -6,12 +6,14 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Composer } from '@/components/room/Composer'
 import { MessageItem } from '@/components/room/MessageItem'
+import { People } from '@/components/room/People'
 import { RoomGate, type GateState } from '@/components/room/RoomGate'
 import { Wordmark } from '@/components/Logo'
 import { createRoom, enterPin, getRoomInfo } from '@/lib/api'
 import { useRoom, type UnsentMessage } from '@/hooks/useRoom'
 import { useLocalStorage } from '@/hooks/useLocalStorage'
 import { PALETTE, safeColor } from '@/lib/files'
+import type { Message } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 function BurnCountdown({ burnsAt }: { burnsAt: number }) {
@@ -104,7 +106,7 @@ export function Room({ keyword }: { keyword: string }) {
   const joined = gate.step === 'joined'
   const nickname = joined ? savedNick.trim() : ''
   const color = safeColor(savedColor, PALETTE[0])
-  const { status, messages, unsent, users, locked, burnsAt, deleted, send, retry, discard } = useRoom(keyword, roomKey, nickname, color)
+  const { status, messages, unsent, users, you, locked, burnsAt, deleted, send, retry, discard, remove } = useRoom(keyword, roomKey, nickname, color)
   const canPost = joined && !locked
 
   useEffect(() => {
@@ -178,10 +180,18 @@ export function Room({ keyword }: { keyword: string }) {
         prev.type !== 'system' &&
         m.type !== 'system' &&
         prev.sender.nickname === m.sender.nickname &&
+        prev.sender.id === m.sender.id &&
         m.timestamp - prev.timestamp < 60_000
-      return { m, grouped, own: m.type !== 'system' && m.sender.nickname === nickname, isUnsent: i >= messages.length }
+      const isUnsent = i >= messages.length
+      // Messages from before senders had an ID only have the nickname to go by.
+      const own = m.type !== 'system' && (isUnsent || (m.sender.id ? m.sender.id === you : m.sender.nickname === nickname))
+      return { m, grouped, own, isUnsent }
     })
-  }, [messages, unsent, nickname])
+  }, [messages, unsent, nickname, you])
+
+  const canDelete = (m: Message) => Boolean(you) && m.sender.id === you && status === 'open' && !locked
+  const newest = messages.filter(canDelete).at(-1)
+  const onDelete = (id: string) => { if (window.confirm('Delete this message for everyone?')) remove(id) }
 
   return (
     <div className="mx-auto flex h-[100dvh] w-full max-w-3xl flex-col px-3 sm:px-4">
@@ -204,10 +214,17 @@ export function Room({ keyword }: { keyword: string }) {
           {copied ? <Check className="size-4 text-emerald-400" /> : <Copy className="size-4" />}
           <span className="max-[400px]:hidden">{copied ? 'Copied!' : 'Copy Link'}</span>
         </Button>
-        <div className="flex shrink-0 items-center gap-1.5 rounded-full bg-muted/40 px-3 py-1.5 text-xs">
-          <span className={cn('size-2 rounded-full', status === 'open' ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse')} />
-          {joined && status !== 'open' ? 'Connecting…' : <span>{users.length}<span className="max-[400px]:sr-only"> online</span></span>}
-        </div>
+        <People users={users} you={you}>
+          <button
+            type="button"
+            disabled={!joined}
+            title="Who is here"
+            className="flex shrink-0 items-center gap-1.5 rounded-full bg-muted/40 px-3 py-1.5 text-xs transition enabled:hover:bg-muted"
+          >
+            <span className={cn('size-2 rounded-full', status === 'open' ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse')} />
+            {joined && status !== 'open' ? 'Connecting…' : <span>{users.length}<span className="max-[400px]:sr-only"> online</span></span>}
+          </button>
+        </People>
       </header>
 
       {/* Messages */}
@@ -239,6 +256,8 @@ export function Room({ keyword }: { keyword: string }) {
                     own={own}
                     grouped={grouped}
                     onImage={openImage}
+                    onDelete={!isUnsent && canDelete(m) ? () => onDelete(m.id) : undefined}
+                    newest={m === newest}
                     unsent={isUnsent ? { failed: m.failed, onRetry: () => retry(m.id), onDiscard: () => discard(m.id) } : undefined}
                   />
                 ))}

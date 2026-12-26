@@ -3,6 +3,8 @@ export type MessageKind = 'text' | 'image' | 'video' | 'audio' | 'pdf' | 'file' 
 export interface Sender {
   nickname: string
   color: string
+  // The same for everything one browser sends to a room. Older messages have none.
+  id?: string
 }
 
 export interface Message {
