@@ -32,8 +32,10 @@ export class UploadBudget extends DurableObject<Env> {
 
   // Claims space for one upload. Returns why it can't be stored, or null.
   async reserve(room: string, address: string, size: number, dryRun = false): Promise<string | null> {
-    // No alarm means nothing was counted yet, or the last sweep failed.
-    if (this.sweeping || (await this.ctx.storage.getAlarm()) === null) await this.sweep();
+    // No alarm means nothing was counted yet, or the last sweep failed. The local
+    // simulator also loses alarms when it restarts, and then one is overdue.
+    const next = await this.ctx.storage.getAlarm();
+    if (this.sweeping || next === null || next < Date.now()) await this.sweep();
 
     const limits: [id: string, max: number, reason: string][] = [
       ['total', MAX_TOTAL_BYTES, 'FekoYaha is full right now. Files are cleared after 7 days, so try again later.'],
