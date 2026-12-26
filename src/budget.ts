@@ -6,8 +6,9 @@ const MB = 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // R2 is free up to 10 GB and bills the owner's card past that, so an upload is
-// refused unless it fits all three limits.
-const MAX_TOTAL_BYTES = 8 * 1024 * MB;
+// refused unless it fits all these limits. Every bucket on the account shares
+// the 10 GB, so the total stays well below it.
+const MAX_TOTAL_BYTES = 4 * 1024 * MB;
 const MAX_ROOM_BYTES = 1024 * MB;
 const MAX_DAILY_BYTES = 500 * MB; // per address
 // Rooms that burn give their space back early, so it could be filled over and
@@ -75,7 +76,7 @@ export class UploadBudget extends DurableObject<Env> {
   }
 
   // ponytail: a file still uploading during the recount is missed until the next
-  // one. The 2 GB between MAX_TOTAL_BYTES and the free limit absorbs that.
+  // one. The space between MAX_TOTAL_BYTES and the free limit absorbs that.
   private async recount(): Promise<void> {
     const kept = new Map([['total', 0]]);
     let cursor: string | undefined;
