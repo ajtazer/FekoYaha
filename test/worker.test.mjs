@@ -1,0 +1,115 @@
+// Runs the Worker locally and checks the things that cost money or lose data
+// when they break. Nothing is deployed or sent anywhere: npm test
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
+import { after, before, test } from 'node:test';
+import { unstable_dev } from 'wrangler';
+
+const MB = 1024 * 1024;
+const state = mkdtempSync(joinPath(tmpdir(), 'fekoyaha-test-'));
+let worker;
+let people = 0;
+
+before(async () => {
+  worker = await unstable_dev('test/worker.ts', {
+    config: 'wrangler.toml',
+    persistTo: state,
+    vars: { ADMIN_PASSWORD: 'test' },
+    logLevel: 'error',
+    experimental: { disableExperimentalWarning: true, testMode: false },
+  });
+});
+after(async () => {
+  await worker.stop();
+  rmSync(state, { recursive: true, force: true });
+});
+
+// Everyone gets an address of their own, unless the test says otherwise.
+const call = async (path, { from = `10.0.0.${++people}`, headers, ...init } = {}) => {
+  const res = await fetch(`http://${worker.address}:${worker.port}${path}`, { method: 'POST', ...init, headers: { 'CF-Connecting-IP': from, ...headers } });
+  return { status: res.status, headers: res.headers, body: await res.text().then((t) => { try { return JSON.parse(t); } catch { return t; } }) };
+};
+const create = async (room) => { assert.equal((await call(`/api/room/${room}/create`)).status, 200); return room; };
+const admin = (room, action, method = 'POST') => call(`/api/admin/room/${room}/${action}`, { method, headers: { Authorization: 'test' } });
+const upload = (room, bytes, from) => call(`/api/room/${room}/upload-file`, { body: new Uint8Array(bytes), from, headers: { 'X-File-Name': 'photo.png' } });
+const reserve = async (room, address, size) => (await call('/reserve', { body: JSON.stringify({ room, address, size }) })).body;
+
+// Connects and collects what arrives. until() waits for a message that matches.
+async function join(room, nickname) {
+  const socket = new WebSocket(`ws://${worker.address}:${worker.port}/api/room/${room}/ws?nickname=${nickname}`);
+  const got = [];
+  let check = () => {};
+  socket.onmessage = (event) => { got.push(JSON.parse(event.data)); check(); };
+  const until = (matches) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${nickname} only got ${JSON.stringify(got)}`)), 5000);
+    check = () => { const found = got.find(matches); if (found) { clearTimeout(timer); resolve(found.payload); } };
+    check();
+  });
+  const send = (content, id = crypto.randomUUID()) => { socket.send(JSON.stringify({ type: 'message', payload: { content, id } })); return id; };
+  await until((m) => m.type === 'users' || m.type === 'error');
+  return { got, until, send, close: () => socket.close() };
+}
+const text = (content) => (m) => m.type === 'message' && m.payload.content === content;
+
+test('uploads stop at 500 MB a day per address, 1 GB per room and 8 GB in all', async () => {
+  for (let i = 0; i < 5; i++) assert.equal(await reserve('a', 'one', 100 * MB), null);
+  assert.match(await reserve('b', 'one', 1), /500 MB of uploads for today/);
+  for (let i = 0; i < 5; i++) assert.equal(await reserve('a', 'two', 100 * MB), null);
+  assert.match(await reserve('a', 'three', 100 * MB), /room is full/);
+  for (let i = 0; i < 71; i++) assert.equal(await reserve(`room${i}`, `person${i}`, 100 * MB), null);
+  assert.match(await reserve('c', 'four', 100 * MB), /FekoYaha is full/);
+});
+
+test('deleting a room removes its messages, its files and its place in the list', async () => {
+  const room = await create('gone');
+  // The test above used the space up, and deleting rooms frees it.
+  for (let i = 0; i < 5; i++) await admin(`room${i}`, 'delete');
+  const { body: file } = await upload(room, 1000);
+  assert.equal((await call(file.fileUrl, { method: 'GET' })).status, 200);
+  const asha = await join(room, 'asha');
+  asha.send('secret');
+  await asha.until(text('secret'));
+
+  assert.equal((await admin(room, 'delete')).status, 200);
+  assert.match((await asha.until((m) => m.type === 'error')).message, /deleted/);
+  assert.equal((await call(file.fileUrl, { method: 'GET' })).status, 404);
+  assert.equal((await call(`/api/room/${room}/info`, { method: 'GET' })).body.exists, false);
+  assert.deepEqual((await admin(room, 'info', 'GET')).body.messages, []);
+  const { body } = await call('/api/admin/rooms', { method: 'GET', headers: { Authorization: 'test' } });
+  assert.ok(!body.rooms.some((r) => r.keyword === room));
+  assert.match((await (await join(room, 'late')).until((m) => m.type === 'error')).message, /does not exist/);
+});
+
+test('files only go into rooms that exist and are open, and can be read in parts', async () => {
+  assert.equal((await upload('nowhere', 10)).status, 404);
+  const room = await create('files');
+  const { body: file } = await upload(room, 1000);
+  const part = (range) => call(file.fileUrl, { method: 'GET', headers: { Range: range } });
+  assert.deepEqual([(await part('bytes=990-')).status, (await part('bytes=990-')).headers.get('content-range')], [206, 'bytes 990-999/1000']);
+  assert.deepEqual([(await part('bytes=1000-')).status, (await part('bytes=1000-')).headers.get('content-range')], [416, 'bytes */1000']);
+  await admin(room, 'lock');
+  assert.equal((await upload(room, 10)).status, 403);
+});
+
+test('a message sent twice is posted once, and one that is refused says which', async () => {
+  const room = await create('chat');
+  const asha = await join(room, 'asha');
+  const bilal = await join(room, 'bilal');
+  const id = asha.send('hello');
+  await bilal.until(text('hello'));
+  asha.send('hello', id);
+  const long = asha.send('x'.repeat(10_001));
+  assert.equal((await asha.until((m) => m.type === 'error')).id, long);
+  bilal.send('hi');
+  await bilal.until(text('hi'));
+  assert.equal(bilal.got.filter(text('hello')).length, 1);
+  asha.close();
+  assert.equal((await bilal.until((m) => m.type === 'users' && m.payload.count === 1 && bilal.got.indexOf(m) > 2)).count, 1);
+});
+
+test('one address can only try 30 passwords a minute', async () => {
+  const tries = await Promise.all(Array.from({ length: 40 }, () => call('/api/admin/rooms', { method: 'GET', from: 'guesser', headers: { Authorization: 'wrong' } })));
+  assert.equal(tries.filter((t) => t.status === 429).length, 10);
+});

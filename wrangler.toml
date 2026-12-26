@@ -6,12 +6,17 @@ compatibility_flags = ["nodejs_compat"]
 # Durable Objects for persistent rooms
 [durable_objects]
 bindings = [
-  { name = "ROOMS", class_name = "Room" }
+  { name = "ROOMS", class_name = "Room" },
+  { name = "UPLOADS", class_name = "UploadBudget" }
 ]
 
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["UploadBudget"]
 
 # R2 bucket for file storage
 [[r2_buckets]]
@@ -19,10 +24,30 @@ binding = "BUCKET"
 bucket_name = "fekoyaha-files"
 preview_bucket_name = "fekoyaha-files-preview"
 
-# KV namespace for rate limiting and metadata
+# KV namespace for the admin's list of rooms
 [[kv_namespaces]]
 binding = "KV"
 id = "316894477eef4443b43cb11b6c243de1"
+
+# Rate limits per minute, counted for each visitor address.
+# Joining a room, looking one up, checking a file before uploading it
+[[ratelimits]]
+name = "JOIN_LIMITER"
+namespace_id = "7301"
+simple = { limit = 120, period = 60 }
+
+# Creating rooms, uploading files, admin requests (each counted separately)
+[[ratelimits]]
+name = "WRITE_LIMITER"
+namespace_id = "7302"
+simple = { limit = 30, period = 60 }
+
+# Chat messages, over all of an address's connections. High, because a whole
+# class or office can share one address.
+[[ratelimits]]
+name = "MESSAGE_LIMITER"
+namespace_id = "7303"
+simple = { limit = 300, period = 60 }
 
 # Development settings
 [dev]
@@ -33,5 +58,6 @@ local_protocol = "http"
 [observability.logs]
 enabled = true
 head_sampling_rate = 1
-invocation_logs = true
+# Cloudflare's own log of each request holds the visitor's address and nickname.
+invocation_logs = false
 persist = true

@@ -1,0 +1,114 @@
+import { DurableObject } from 'cloudflare:workers';
+import type { Env } from './types';
+
+const MB = 1024 * 1024;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// R2 is free up to 10 GB and bills the owner's card past that, so an upload is
+// refused unless it fits all three limits.
+const MAX_TOTAL_BYTES = 8 * 1024 * MB;
+const MAX_ROOM_BYTES = 1024 * MB;
+const MAX_DAILY_BYTES = 500 * MB; // per address
+const FILE_LIFETIME_MS = 7 * DAY_MS;
+
+// R2 meters writes too. Counting a tiny file as 256 KB makes the byte limits
+// cap the number of files as well.
+const charge = (size: number) => Math.max(size, MB / 4);
+
+export const uploadBudget = (env: Env) => env.UPLOADS.get(env.UPLOADS.idFromName('all'));
+
+// Keeps count of what is stored in R2. The whole app shares one of these.
+export class UploadBudget extends DurableObject<Env> {
+  private sweeping?: Promise<void>;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS used (id TEXT PRIMARY KEY, bytes INTEGER NOT NULL)');
+  }
+
+  // Claims space for one upload. Returns why it can't be stored, or null.
+  async reserve(room: string, address: string, size: number, dryRun = false): Promise<string | null> {
+    // No alarm means nothing was counted yet, or the last sweep failed.
+    if (this.sweeping || (await this.ctx.storage.getAlarm()) === null) await this.sweep();
+
+    const limits: [id: string, max: number, reason: string][] = [
+      ['total', MAX_TOTAL_BYTES, 'FekoYaha is full right now. Files are cleared after 7 days, so try again later.'],
+      [`room:${room}`, MAX_ROOM_BYTES, 'This room is full (1 GB). Files are cleared after 7 days.'],
+      [await this.addressId(address), MAX_DAILY_BYTES, 'Your network has used up its 500 MB of uploads for today. Try again tomorrow.'],
+    ];
+    for (const [id, max, reason] of limits) {
+      if (this.used(id) + charge(size) > max) return reason;
+    }
+    if (!dryRun) for (const [id] of limits) this.add(id, charge(size));
+    return null;
+  }
+
+  // The upload failed, so give its space back. The attempt still counts a little
+  // towards the day's limit, because R2 may bill for it.
+  async release(room: string, address: string, size: number): Promise<void> {
+    this.add(await this.addressId(address), charge(0) - charge(size));
+    for (const id of ['total', `room:${room}`]) this.add(id, -charge(size));
+  }
+
+  // All of a room's files were deleted.
+  async forget(room: string): Promise<void> {
+    this.add('total', -this.used(`room:${room}`));
+    this.ctx.storage.sql.exec('DELETE FROM used WHERE id = ?', `room:${room}`);
+  }
+
+  // Once a day.
+  alarm(): Promise<void> {
+    return this.sweep();
+  }
+
+  // Deletes expired files, then recounts from what is really in the bucket so
+  // the numbers can't drift. This also starts everyone's day over.
+  private sweep(): Promise<void> {
+    return (this.sweeping ??= this.recount().finally(() => { this.sweeping = undefined; }));
+  }
+
+  // ponytail: a file still uploading during the recount is missed until the next
+  // one. The 2 GB between MAX_TOTAL_BYTES and the free limit absorbs that.
+  private async recount(): Promise<void> {
+    const kept = new Map([['total', 0]]);
+    let cursor: string | undefined;
+    do {
+      const page = await this.env.BUCKET.list({ cursor });
+      const expired: string[] = [];
+      for (const { key, size, uploaded } of page.objects) {
+        if (Date.now() - uploaded.getTime() > FILE_LIFETIME_MS) {
+          expired.push(key);
+          continue;
+        }
+        for (const id of ['total', `room:${key.split('/')[0]}`]) kept.set(id, (kept.get(id) ?? 0) + charge(size));
+      }
+      if (expired.length) await this.env.BUCKET.delete(expired);
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+
+    await this.ctx.storage.delete('salt');
+    this.ctx.storage.sql.exec('DELETE FROM used');
+    for (const [id, bytes] of kept) this.add(id, bytes);
+    await this.ctx.storage.setAlarm(Date.now() + DAY_MS);
+  }
+
+  private used(id: string): number {
+    return this.ctx.storage.sql.exec<{ bytes: number }>('SELECT bytes FROM used WHERE id = ?', id).toArray()[0]?.bytes ?? 0;
+  }
+
+  private add(id: string, bytes: number): void {
+    this.ctx.storage.sql.exec(
+      'INSERT INTO used VALUES (?1, MAX(0, ?2)) ON CONFLICT (id) DO UPDATE SET bytes = MAX(0, bytes + ?2)', id, bytes);
+  }
+
+  // Addresses are only kept scrambled, and only until the next sweep.
+  private async addressId(address: string): Promise<string> {
+    let salt = await this.ctx.storage.get<string>('salt');
+    if (!salt) {
+      salt = crypto.randomUUID();
+      await this.ctx.storage.put('salt', salt);
+    }
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + address));
+    return 'from:' + btoa(String.fromCharCode(...new Uint8Array(hash)));
+  }
+}
