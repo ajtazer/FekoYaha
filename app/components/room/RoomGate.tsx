@@ -31,6 +31,8 @@ export function RoomGate({
   onCreate,
   onJoin,
   onNickname,
+  onCancel,
+  onCloseAutoFocus,
 }: {
   gate: GateState
   defaultNickname: string
@@ -38,6 +40,9 @@ export function RoomGate({
   onCreate: () => void
   onJoin: () => void
   onNickname: (nickname: string, color: string) => void
+  // Only when changing the nickname later: the dialog can then be closed.
+  onCancel?: () => void
+  onCloseAutoFocus: (e: Event) => void
 }) {
   const [nickname, setNickname] = useState(defaultNickname)
   const [color, setColor] = useState(
@@ -54,8 +59,8 @@ export function RoomGate({
   const copy = COPY[gate.step === 'joined' ? 'nickname' : gate.step]
 
   return (
-    <Dialog open={open}>
-      <DialogContent showCloseButton={false} className="glass border-border/60 sm:max-w-sm">
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onCancel?.() }}>
+      <DialogContent showCloseButton={Boolean(onCancel)} onCloseAutoFocus={onCloseAutoFocus} className="glass border-border/60 sm:max-w-sm">
         <DialogHeader className="items-center text-center">
           <span className="mb-1 text-5xl leading-none" aria-hidden>{copy.icon}</span>
           <DialogTitle className="text-xl">{copy.title}</DialogTitle>
@@ -101,7 +106,7 @@ export function RoomGate({
               ))}
             </div>
             <Button type="submit" className="w-full rounded-xl font-semibold" size="lg" disabled={!nickname.trim()}>
-              Join Room
+              {onCancel ? 'Save' : 'Join Room'}
             </Button>
           </form>
         )}

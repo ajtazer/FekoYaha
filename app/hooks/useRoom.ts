@@ -5,117 +5,190 @@ import { toast } from 'sonner'
 
 export type ConnectionState = 'connecting' | 'open' | 'closed'
 
+// Our own message until the server confirms it. `failed` is why it was refused.
+export type UnsentMessage = Message & { failed?: string }
+
 interface UseRoomResult {
   status: ConnectionState
   messages: Message[]
+  unsent: UnsentMessage[]
   users: Sender[]
   locked: boolean
   deleted: string | null
-  send: (type: MessageKind, content: string, extra?: { name?: string; size?: number }) => boolean
+  send: (type: MessageKind, content: string, extra?: { name?: string; size?: number }) => void
+  retry: (id: string) => void
+  discard: (id: string) => void
 }
 
 const MAX_RENDERED = 500
+const PING_EVERY = 25_000
+const REPLY_WITHIN = 10_000
+const CONNECT_WITHIN = 20_000
 
 export function useRoom(keyword: string, nickname: string, color: string): UseRoomResult {
   const [status, setStatus] = useState<ConnectionState>('connecting')
   const [messages, setMessages] = useState<Message[]>([])
+  const [unsent, setUnsent] = useState<UnsentMessage[]>([])
   const [users, setUsers] = useState<Sender[]>([])
   const [locked, setLocked] = useState(false)
   const [deleted, setDeleted] = useState<string | null>(null)
 
-  const wsRef = useRef<WebSocket | null>(null)
-  const retriesRef = useRef(0)
-  const pingRef = useRef<ReturnType<typeof setInterval>>(undefined)
-  const closedByUs = useRef(false)
+  // What the socket callbacks read; the state above is the copy on screen.
+  const unsentRef = useRef<UnsentMessage[]>([])
+  const updateUnsent = useCallback((change: (items: UnsentMessage[]) => UnsentMessage[]) => {
+    unsentRef.current = change(unsentRef.current)
+    setUnsent(unsentRef.current)
+  }, [])
+
+  // Sends a message if we are in the room. If not, joining sends it.
+  const transmitRef = useRef<((message: UnsentMessage) => void) | null>(null)
 
   useEffect(() => {
     if (!keyword || !nickname) return
-    closedByUs.current = false
+
+    let ws: WebSocket
+    let over = false // we left, or the room was deleted
+    let retries = 0
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let replyTimer: ReturnType<typeof setTimeout> | undefined
+
+    const lost = () => {
+      clearTimeout(replyTimer)
+      transmitRef.current = null
+      if (over) return
+      setStatus('connecting')
+      retryTimer = setTimeout(connect, Math.min(1000 * 2 ** retries, 15_000))
+      retries += 1
+    }
+
+    // A phone that changed networks can look connected for minutes. If nothing
+    // comes back, don't wait for the socket to notice.
+    const expectReply = (within = REPLY_WITHIN) => {
+      clearTimeout(replyTimer)
+      replyTimer = setTimeout(() => {
+        ws.onmessage = ws.onclose = null
+        ws.close()
+        lost()
+      }, within)
+    }
 
     const connect = () => {
-      setStatus('connecting')
-      const url = wsUrl(
+      clearTimeout(retryTimer)
+      retryTimer = undefined
+      ws = new WebSocket(wsUrl(
         `/api/room/${keyword}/ws?nickname=${encodeURIComponent(nickname)}&color=${encodeURIComponent(color)}`,
-      )
-      const ws = new WebSocket(url)
-      wsRef.current = ws
+      ))
+      ws.onmessage = onMessage
+      ws.onclose = lost
+      expectReply(CONNECT_WITHIN)
+    }
 
-      ws.onopen = () => {
-        retriesRef.current = 0
-        setStatus('open')
-        clearInterval(pingRef.current)
-        pingRef.current = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ping' }))
-        }, 30_000)
+    const onMessage = (event: MessageEvent) => {
+      clearTimeout(replyTimer)
+      let data: { type: string; payload?: unknown }
+      try {
+        data = JSON.parse(event.data)
+      } catch {
+        return
       }
-
-      ws.onmessage = (event) => {
-        let data: { type: string; payload?: unknown }
-        try {
-          data = JSON.parse(event.data)
-        } catch {
-          return
+      switch (data.type) {
+        // The first one means we are in.
+        case 'history': {
+          const history = (data.payload as { messages: Message[] }).messages ?? []
+          setMessages(history.slice(-MAX_RENDERED))
+          setStatus('open')
+          retries = 0
+          transmitRef.current = ({ id, type, content, name, size }) => {
+            ws.send(JSON.stringify({ type: 'message', payload: { id, type, content, name, size } }))
+            expectReply()
+          }
+          // Some may have arrived just before the connection dropped. The server
+          // ignores an ID it already has, so sending the rest again is safe.
+          const arrived = new Set(history.map((m) => m.id))
+          updateUnsent((items) => items.filter((m) => !arrived.has(m.id)))
+          unsentRef.current.filter((m) => !m.failed).forEach(transmitRef.current)
+          break
         }
-        switch (data.type) {
-          case 'history': {
-            const payload = data.payload as { messages: Message[] }
-            setMessages((payload.messages ?? []).slice(-MAX_RENDERED))
-            break
-          }
-          case 'message': {
-            const msg = data.payload as Message
-            setMessages((prev) => {
-              if (prev.some((m) => m.id === msg.id)) return prev
-              const next = [...prev, msg]
-              return next.length > MAX_RENDERED ? next.slice(-MAX_RENDERED) : next
-            })
-            break
-          }
-          case 'users': {
-            const payload = data.payload as { users: Sender[]; count: number }
-            setUsers(payload.users ?? [])
-            break
-          }
-          case 'room-status': {
-            setLocked(Boolean((data.payload as { isLocked: boolean }).isLocked))
-            break
-          }
-          case 'error': {
-            const message = (data.payload as { message: string }).message || ''
-            if (/deleted/i.test(message)) setDeleted(message)
-            else if (message) toast.error(message)
-            break
-          }
+        case 'message': {
+          const msg = data.payload as Message
+          updateUnsent((items) => items.filter((m) => m.id !== msg.id))
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === msg.id)) return prev
+            const next = [...prev, msg]
+            return next.length > MAX_RENDERED ? next.slice(-MAX_RENDERED) : next
+          })
+          break
         }
-      }
-
-      ws.onclose = () => {
-        clearInterval(pingRef.current)
-        if (closedByUs.current || deleted) return
-        setStatus('connecting')
-        const delay = Math.min(1000 * 2 ** retriesRef.current, 15_000)
-        retriesRef.current += 1
-        setTimeout(() => { if (!closedByUs.current) connect() }, delay)
+        case 'users': {
+          const payload = data.payload as { users: Sender[]; count: number }
+          setUsers(payload.users ?? [])
+          break
+        }
+        case 'room-status': {
+          setLocked(Boolean((data.payload as { isLocked: boolean }).isLocked))
+          break
+        }
+        case 'error': {
+          const { message = '', id } = data.payload as { message?: string; id?: string }
+          if (/deleted/i.test(message)) {
+            over = true
+            setDeleted(message)
+          } else if (unsentRef.current.some((m) => m.id === id)) {
+            updateUnsent((items) => items.map((m) => (m.id === id ? { ...m, failed: message } : m)))
+          } else if (message) {
+            toast.error(message, { id: message })
+          }
+          break
+        }
       }
     }
 
+    const check = (within?: number) => {
+      if (!transmitRef.current) return
+      ws.send(JSON.stringify({ type: 'ping' }))
+      expectReply(within)
+    }
+    // Back online or back on this tab: find out quickly, or stop waiting to retry.
+    const wake = () => {
+      if (document.visibilityState !== 'visible') return
+      if (retryTimer) connect()
+      else check(4000)
+    }
+
+    setStatus('connecting')
     connect()
+    const pingTimer = setInterval(check, PING_EVERY)
+    window.addEventListener('online', wake)
+    document.addEventListener('visibilitychange', wake)
 
     return () => {
-      closedByUs.current = true
-      clearInterval(pingRef.current)
-      wsRef.current?.close()
+      over = true
+      transmitRef.current = null
+      clearInterval(pingTimer)
+      clearTimeout(retryTimer)
+      clearTimeout(replyTimer)
+      window.removeEventListener('online', wake)
+      document.removeEventListener('visibilitychange', wake)
+      ws.onmessage = ws.onclose = null
+      ws.close()
     }
-    // Reconnect only when identity/room change; `deleted` is read via closure.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [keyword, nickname, color])
+  }, [keyword, nickname, color, updateUnsent])
 
   const send = useCallback<UseRoomResult['send']>((type, content, extra) => {
-    const ws = wsRef.current
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false
-    ws.send(JSON.stringify({ type: 'message', payload: { type, content, ...extra } }))
-    return true
-  }, [])
+    const message = { id: crypto.randomUUID(), type, content, sender: { nickname, color }, timestamp: Date.now(), ...extra }
+    updateUnsent((items) => [...items, message])
+    transmitRef.current?.(message)
+  }, [nickname, color, updateUnsent])
 
-  return { status, messages, users, locked, deleted, send }
+  const retry = useCallback((id: string) => {
+    updateUnsent((items) => items.map((m) => (m.id === id ? { ...m, failed: undefined } : m)))
+    const message = unsentRef.current.find((m) => m.id === id)
+    if (message) transmitRef.current?.(message)
+  }, [updateUnsent])
+
+  const discard = useCallback((id: string) => {
+    updateUnsent((items) => items.filter((m) => m.id !== id))
+  }, [updateUnsent])
+
+  return { status, messages, unsent, users, locked, deleted, send, retry, discard }
 }

@@ -2,15 +2,17 @@ import { Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { Starfield } from '@/components/Starfield'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { KEYWORD_REGEX } from '@/lib/config'
+import { normalizeKeyword } from '@/lib/config'
 import { Home } from '@/pages/Home'
 import { Room } from '@/pages/Room'
 import { Admin } from '@/pages/Admin'
 
 function RoomRoute() {
   const { keyword = '' } = useParams()
-  if (!KEYWORD_REGEX.test(keyword)) return <Navigate to="/" replace />
-  return <Room keyword={keyword} />
+  // The home page cleans up what you type the same way.
+  const room = normalizeKeyword(keyword)
+  if (room !== keyword) return <Navigate to={'/' + room} replace />
+  return <Room key={room} keyword={room} />
 }
 
 export function App() {

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
-import { Plus, Send, X } from 'lucide-react'
+import { Pencil, Plus, Send, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { uploadFile } from '@/lib/api'
-import { ACCEPT_ATTR, fileKindFor, formatFileSize, MAX_FILE_BYTES } from '@/lib/files'
+import { ACCEPT_ATTR, fileKindFor, formatFileSize, MAX_FILE_BYTES, MAX_MESSAGE_CHARS } from '@/lib/files'
 import type { MessageKind } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -18,13 +18,15 @@ export function Composer({
   disabled,
   externalFile,
   onSend,
+  onRename,
 }: {
   keyword: string
   nickname: string
   color: string
   disabled: boolean
   externalFile?: File | null
-  onSend: (type: MessageKind, content: string, extra?: { name?: string; size?: number }) => boolean
+  onSend: (type: MessageKind, content: string, extra?: { name?: string; size?: number }) => void
+  onRename: () => void
 }) {
   const [text, setText] = useState('')
   const [pending, setPending] = useState<File | null>(null)
@@ -38,7 +40,7 @@ export function Composer({
     if (!ta) return
     ta.style.height = 'auto'
     ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'
-  }, [text])
+  }, [text, disabled])
 
   useEffect(() => {
     if (pending && fileKindFor(pending.name) === 'image') {
@@ -89,8 +91,12 @@ export function Composer({
     }
     const trimmed = text.trim()
     if (!trimmed) return
-    if (onSend('text', trimmed)) setText('')
-    else toast.error('Connection lost. Please wait a moment or refresh.')
+    if (trimmed.length > MAX_MESSAGE_CHARS) {
+      toast.error('That message is too long (max 10,000 characters). Send it as a .txt file instead.')
+      return
+    }
+    onSend('text', trimmed)
+    setText('')
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -126,10 +132,16 @@ export function Composer({
   return (
     <div className="glass rounded-2xl p-2">
       {nickname && (
-        <div className="mb-1.5 flex items-center gap-2 px-2 pt-0.5 text-xs">
+        <button
+          type="button"
+          onClick={onRename}
+          title="Change your nickname or colour"
+          className="mb-1.5 flex items-center gap-2 rounded-md px-2 pt-0.5 text-xs text-muted-foreground hover:text-foreground"
+        >
           <span className="size-2.5 rounded-full" style={{ background: color }} />
           <span className="font-medium text-foreground/80">{nickname}</span>
-        </div>
+          <Pencil className="size-3" aria-label="Change" />
+        </button>
       )}
       {pending && (
         <div className="mb-2 flex items-center gap-3 rounded-xl bg-background/40 p-2">
@@ -145,7 +157,7 @@ export function Composer({
                 <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${progress}%` }} />
               </div>
             ) : (
-              <p className="text-xs text-muted-foreground">{formatFileSize(pending.size)}</p>
+              <p className="text-xs text-muted-foreground">{formatFileSize(pending.size)} · kept for 7 days</p>
             )}
           </div>
           {!uploading && (
@@ -165,7 +177,7 @@ export function Composer({
           className="size-10 shrink-0 rounded-xl text-muted-foreground"
           onClick={() => inputRef.current?.click()}
           disabled={uploading}
-          title="Attach file (Images, GIFs, Videos, Audio, PDFs, Docs, Archives - max 100MB)"
+          title="Attach file (Images, GIFs, Videos, Audio, PDFs, Docs, Archives - max 100MB, kept for 7 days)"
           aria-label="Attach file"
         >
           <Plus className="size-5" />
@@ -178,7 +190,9 @@ export function Composer({
           onPaste={onPaste}
           rows={1}
           placeholder="Type a message or paste an image..."
-          className="max-h-40 flex-1 resize-none bg-transparent px-2 py-2.5 text-sm outline-none placeholder:text-muted-foreground"
+          aria-label="Message"
+          // Under 16px, iPhones zoom the whole page in when you tap it
+          className="max-h-40 flex-1 resize-none bg-transparent px-2 py-2.5 text-base outline-none placeholder:truncate placeholder:text-muted-foreground sm:text-sm"
         />
         <Button
           type="button"

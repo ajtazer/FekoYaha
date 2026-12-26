@@ -13,6 +13,7 @@ import type { AdminRoom, AdminRoomInfo } from '@/lib/types'
 
 // Wording and formats follow the original FekoYaha admin dashboard.
 function formatDateTimeIST(ts: number) {
+  if (!ts) return '–'
   return new Date(ts).toLocaleString('en-IN', {
     timeZone: 'Asia/Kolkata',
     day: '2-digit',
@@ -50,8 +51,8 @@ function LoginCard({ onToken }: { onToken: (t: string) => void }) {
     try {
       if (await adminVerify(password)) onToken(password)
       else setDenied(true)
-    } catch {
-      toast.error('Could not reach the server')
+    } catch (err) {
+      toast.error(err instanceof TypeError ? 'Could not reach the server' : (err as Error).message)
     } finally {
       setBusy(false)
     }
@@ -164,7 +165,7 @@ function InspectDialog({
                 {info?.isLocked ? <LockOpen className="size-4" /> : <Lock className="size-4" />}
                 {info?.isLocked ? 'Unlock Room' : 'Lock Room'}
               </Button>
-              <Button variant="destructive" size="sm" disabled={busy !== null} onClick={() => run('clear', 'Clear all messages in this room?')}>
+              <Button variant="destructive" size="sm" disabled={busy !== null} onClick={() => run('clear', 'Clear all messages and files in this room?')}>
                 <Eraser className="size-4" /> Clear History
               </Button>
               <Button variant="destructive" size="sm" disabled={busy !== null} onClick={() => run('delete', 'PERMANENTLY DELETE this room and all data?')}>
@@ -208,7 +209,6 @@ function InspectDialog({
               <h3 className="text-sm font-semibold text-muted-foreground">Room Statistics</h3>
               <div className="glass flex flex-col gap-0.5 rounded-lg p-2.5 text-xs text-muted-foreground">
                 <span>Messages: {info?.messages.length ?? '–'}</span>
-                <span>Total Participants: {info?.participants.length ?? '–'}</span>
                 <span>Currently Online: {info ? onlineCount : '–'}</span>
                 <span>Status: {info?.isLocked ? 'Room Locked' : 'Public Access'}</span>
               </div>
@@ -221,7 +221,7 @@ function InspectDialog({
 }
 
 export function Admin() {
-  const [token, setToken] = useLocalStorage('fekoyaha_admin_token')
+  const [token, setToken] = useLocalStorage('fekoyaha_admin_token', '', 'sessionStorage')
   const [authed, setAuthed] = useState(false)
   const [checking, setChecking] = useState(true)
   const [rooms, setRooms] = useState<AdminRoom[]>([])
@@ -247,6 +247,8 @@ export function Admin() {
 
   // Validate a stored token once on mount.
   useEffect(() => {
+    // Earlier versions left the password in this browser for good.
+    try { localStorage.removeItem('fekoyaha_admin_token') } catch { /* storage is blocked */ }
     let active = true
     if (!token) { setChecking(false); return }
     adminVerify(token)
@@ -301,7 +303,8 @@ export function Admin() {
               </TableCell></TableRow>
             ) : (
               [...rooms].sort((a, b) => b.lastActiveAt - a.lastActiveAt).map((room) => {
-                const isActive = Date.now() - room.lastActiveAt < 5 * 60_000
+                // The server updates this at most once every 10 minutes.
+                const isActive = Date.now() - room.lastActiveAt < 15 * 60_000
                 return (
                   <TableRow key={room.keyword}>
                     <TableCell className="font-semibold">{room.keyword}</TableCell>
@@ -330,7 +333,8 @@ export function Admin() {
           token={token}
           keyword={inspect}
           onClose={() => setInspect(null)}
-          onDeleted={() => { setInspect(null); void refresh() }}
+          // The server's list can lag a minute behind, so don't ask it again.
+          onDeleted={() => { setInspect(null); setRooms((all) => all.filter((r) => r.keyword !== inspect)) }}
         />
       )}
     </main>
