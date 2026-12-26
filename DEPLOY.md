@@ -21,7 +21,7 @@ This opens a browser to authenticate.
 npx wrangler r2 bucket create fekoyaha-files
 ```
 
-### Step 3: Create KV Namespace (optional, for future rate limiting)
+### Step 3: Create KV Namespace (the admin's list of rooms)
 
 ```bash
 npx wrangler kv namespace create KV
@@ -38,7 +38,11 @@ id = "YOUR_KV_ID_HERE"
 
 ```bash
 npm run deploy
+npx wrangler secret put ADMIN_PASSWORD
 ```
+
+When the frontend changed too, deploy the Worker **before** pushing to `main`.
+Pushing publishes the frontend right away, and it can need the new Worker.
 
 Your app will be live at: `https://fekoyaha.<your-subdomain>.workers.dev`
 
@@ -63,6 +67,34 @@ FekoYaha is deployed in two pieces:
 
 The frontend finds the backend automatically: `localhost` uses a local
 `wrangler dev`, production uses the Worker URL (see `app/lib/config.ts`).
+
+---
+
+## Limits
+
+Anyone can use the site without signing in, so these keep it inside
+Cloudflare's free plan. They count per visitor address where it says so.
+
+| What | Limit | Where |
+|---|---|---|
+| Stored files | 8 GB in all, 1 GB per room, deleted after 7 days | `src/budget.ts` |
+| Uploads | 100 MB per file, 500 MB a day per address | `src/files.ts`, `src/budget.ts` |
+| Messages | 10,000 characters; the newest 1,000 (or 1.8 MB) are kept | `src/room.ts` |
+| Sending | 20 at once, then one every 2 seconds; 300 a minute per address | `src/room.ts`, `wrangler.toml` |
+| People | 200 connections per room | `src/room.ts` |
+| Joining; creating, uploading, admin | 120; 30 each, a minute per address | `wrangler.toml` |
+
+The first upload after a deploy starts the daily clean-up, which deletes every
+file that is older than 7 days. To have R2 do that as well, in case the Worker
+can't:
+
+```bash
+npx wrangler r2 bucket lifecycle add fekoyaha-files expire-7d --expire-days 7
+```
+
+On the Workers Paid plan a flood of requests can still cost money. Set a spend
+limit for Workers and Durable Objects in the dashboard's billing settings; R2 and
+KV don't have one.
 
 ---
 

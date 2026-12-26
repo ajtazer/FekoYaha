@@ -7,11 +7,11 @@ FekoYaha is a modern, real-time communication platform built on the edge. No sig
 
 ## ✨ Features
 - **🚀 Ultra-Fast Real-time Chat**: Powered by Cloudflare Durable Objects for low-latency message broadcasting.
-- **🖼️ Share almost anything**: Images, video, audio, PDFs, documents and archives (up to 100 MB), streamed to R2 with inline previews and an upload progress bar.
+- **🖼️ Share almost anything**: Images, video, audio, PDFs, documents and archives (up to 100 MB), streamed to R2 with inline previews and an upload progress bar. Files are deleted after 7 days.
 - **🌌 Cyber-glass UI**: A responsive React + shadcn/ui interface with a starfield/aurora background and neon-cyan accents.
-- **⚡ Persistent history**: Recent messages are kept in the room's Durable Object and replayed on join.
-- **🛡️ Admin dashboard**: Lock, clear or delete rooms, with participant metadata (location, device, IP).
-- **🔒 Privacy first**: No signup, no cookies, no tracking. Just pick a keyword and start sharing.
+- **⚡ Persistent history**: Recent messages are kept in the room's Durable Object and replayed on join. Messages you send while offline go out once you're back.
+- **🛡️ Admin dashboard**: Lock, clear or delete rooms, and see who is connected right now (location, device, IP).
+- **🔒 Privacy first**: No signup, no cookies, no tracking. Your address and location are only kept while you're connected; after an upload, a scrambled form of the address is kept for up to a day to count it. Just pick a keyword and start sharing.
 
 ## 🛠️ Tech Stack
 - **Frontend**: React + TypeScript, Vite, Tailwind CSS v4, shadcn/ui
@@ -26,9 +26,11 @@ npm install
 npm run dev          # Vite dev server (frontend)
 npm run dev:worker   # wrangler dev (backend) in another terminal
 npm run build        # type-check + build the frontend into dist/
+npm test             # run the Worker locally and check its limits (Node 22+)
 ```
 The frontend deploys to GitHub Pages automatically on push to `main`
-(`.github/workflows/deploy.yml`). Deploy the Worker with `npm run deploy`.
+(`.github/workflows/deploy.yml`). Deploy the Worker with `npm run deploy`, and
+do that first when both changed: a new frontend can need the new Worker.
 
 ## 🏗️ Architecture
 
@@ -40,7 +42,7 @@ FekoYaha runs entirely on Cloudflare's edge network. The architecture leverages 
 1. **User joins a room** → Worker routes to the correct Durable Object based on keyword
 2. **WebSocket established** → DO maintains all connections for real-time messaging
 3. **Messages sent** → DO broadcasts to all connected clients and persists to storage
-4. **Files uploaded** → Worker streams directly to R2, returns URL to chat
+4. **Files uploaded** → Worker checks the space left, streams directly to R2, returns URL to chat
 5. **Admin actions** → Worker validates password, proxies requests to target DO
 
 ## 🚀 Deployment
