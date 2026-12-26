@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowLeft, Check, Copy, Lock, X } from 'lucide-react'
+import { ArrowLeft, Check, Copy, Lock, QrCode, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -218,11 +218,12 @@ export function Room({ keyword }: { keyword: string }) {
           <button
             type="button"
             disabled={!joined}
-            title="Who is here"
+            title="Who is here, and a QR code to join"
             className="flex shrink-0 items-center gap-1.5 rounded-full bg-muted/40 px-3 py-1.5 text-xs transition enabled:hover:bg-muted"
           >
             <span className={cn('size-2 rounded-full', status === 'open' ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse')} />
             {joined && status !== 'open' ? 'Connecting…' : <span>{users.length}<span className="max-[400px]:sr-only"> online</span></span>}
+            <QrCode className="size-3.5 text-muted-foreground max-[400px]:hidden" />
           </button>
         </People>
       </header>

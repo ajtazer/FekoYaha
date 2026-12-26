@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { renderSVG } from 'uqr'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { animalFor, safeColor } from '@/lib/files'
 import type { Sender } from '@/lib/types'
@@ -15,7 +16,18 @@ export function Face({ sender: { id, nickname, color } }: { sender: Sender }) {
   )
 }
 
-// The "3 online" button, and who that is.
+// Apart from People, so it is only drawn when someone looks.
+function RoomCode() {
+  const svg = renderSVG(window.location.href, { border: 2 })
+  return (
+    <p className="grid justify-items-center gap-2 text-sm text-muted-foreground">
+      <img src={'data:image/svg+xml,' + encodeURIComponent(svg)} alt="QR code of this room's link" className="size-40 rounded-lg" />
+      Scan to join this room
+    </p>
+  )
+}
+
+// The "3 online" button: who that is, and a way for more to join.
 export function People({ users, you, children }: { users: Sender[]; you?: string; children: ReactNode }) {
   return (
     <Dialog>
@@ -24,7 +36,7 @@ export function People({ users, you, children }: { users: Sender[]; you?: string
         <DialogHeader>
           <DialogTitle>{users.length} online</DialogTitle>
         </DialogHeader>
-        <ul className="grid max-h-[50dvh] gap-2 overflow-y-auto">
+        <ul className="grid max-h-[40dvh] gap-2 overflow-y-auto">
           {users.map((user, i) => (
             <li key={i} className="flex min-w-0 items-center gap-2.5 text-sm">
               <Face sender={user} />
@@ -33,6 +45,7 @@ export function People({ users, you, children }: { users: Sender[]; you?: string
             </li>
           ))}
         </ul>
+        <RoomCode />
       </DialogContent>
     </Dialog>
   )
