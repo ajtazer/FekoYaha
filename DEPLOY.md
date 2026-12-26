@@ -88,13 +88,10 @@ Cloudflare's free plan. They count per visitor address where it says so.
 R2's free 10 GB is for every bucket on the account together. If your other
 buckets hold more than 3 GB, lower `MAX_TOTAL_BYTES` in `src/budget.ts`.
 
-The first upload after a deploy starts the daily clean-up, which deletes every
-file that is older than 7 days. To have R2 do that as well, in case the Worker
-can't:
-
-```bash
-npx wrangler r2 bucket lifecycle add fekoyaha-files expire-7d --expire-days 7
-```
+The first upload after a deploy starts the daily clean-up, which deletes files
+that are older than 7 days. Files from before 26 December 2026 are kept
+(`KEPT_BEFORE` in `src/budget.ts`). Don't add an R2 lifecycle rule for the
+bucket, because it would delete those too.
 
 On the Workers Paid plan a flood of requests can still cost money. Set a spend
 limit for Workers and Durable Objects in the dashboard's billing settings; R2 and

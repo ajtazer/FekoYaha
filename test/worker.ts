@@ -8,6 +8,24 @@ export class UploadBudget extends RealBudget {
   nextDay(): void {
     this.ctx.storage.sql.exec("DELETE FROM used WHERE id = 'today' OR id LIKE 'from:%'");
   }
+
+  // Cleans up as if it were `now` and every file had arrived at `uploaded`.
+  async cleanUp(uploaded: number, now: number): Promise<void> {
+    const { env } = this;
+    const clock = Date.now;
+    const list = async (options: R2ListOptions) => {
+      const page = await env.BUCKET.list(options);
+      return { ...page, objects: page.objects.map(({ key, size }) => ({ key, size, uploaded: new Date(uploaded) })) };
+    };
+    this.env = { ...env, BUCKET: { list, delete: (keys: string[]) => env.BUCKET.delete(keys) } } as any;
+    Date.now = () => now;
+    try {
+      await this.alarm();
+    } finally {
+      Date.now = clock;
+      this.env = env;
+    }
+  }
 }
 
 export class Room extends RealRoom {
@@ -26,6 +44,11 @@ export default {
     const { pathname } = new URL(request.url);
     if (pathname === '/next-day') {
       await (uploadBudget(env) as unknown as { nextDay(): Promise<void> }).nextDay();
+      return new Response();
+    }
+    if (pathname === '/clean-up') {
+      const { uploaded, now } = await request.json<{ uploaded: number; now: number }>();
+      await (uploadBudget(env) as unknown as { cleanUp(uploaded: number, now: number): Promise<void> }).cleanUp(uploaded, now);
       return new Response();
     }
     if (pathname.endsWith('/almost-burned')) {

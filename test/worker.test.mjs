@@ -185,3 +185,15 @@ test('one address can only try 30 passwords a minute', async () => {
   const tries = await Promise.all(Array.from({ length: 40 }, () => call('/api/admin/rooms', { method: 'GET', from: 'guesser', headers: { Authorization: 'wrong' } })));
   assert.equal(tries.filter((t) => t.status === 429).length, 10);
 });
+
+test('files expire after 7 days, except those from before the clean-up existed', async () => {
+  const { body: file } = await upload(await create('aged'), 1000);
+  const cleanUp = async (uploaded, now) => {
+    const { status } = await call('/clean-up', { body: JSON.stringify({ uploaded: Date.parse(uploaded), now: Date.parse(now) }) });
+    assert.equal(status, 200);
+    return (await call(file.fileUrl, { method: 'GET' })).status;
+  };
+  assert.equal(await cleanUp('2026-12-18', '2027-06-01'), 200);
+  assert.equal(await cleanUp('2026-12-27', '2027-01-03'), 200);
+  assert.equal(await cleanUp('2026-12-27', '2027-01-04'), 404);
+});

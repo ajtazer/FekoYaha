@@ -3,7 +3,7 @@ import { Clock, Copy, Download, FileText, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Face } from '@/components/room/People'
 import { apiUrl } from '@/lib/config'
-import { displayName, FILE_LIFETIME_MS, formatFileSize, isFileUrl, safeColor } from '@/lib/files'
+import { displayName, formatFileSize, hasExpired, isFileUrl, safeColor } from '@/lib/files'
 import { cn } from '@/lib/utils'
 import type { Message } from '@/lib/types'
 
@@ -57,7 +57,7 @@ function FileBody({ msg, own, onImage }: { msg: Message; own: boolean; onImage: 
   const url = apiUrl(msg.content)
   const name = displayName(msg.content, msg.name)
 
-  if (Date.now() - msg.timestamp > FILE_LIFETIME_MS) {
+  if (hasExpired(msg.timestamp)) {
     return <p className="px-1.5 py-0.5 text-muted-foreground">{name} has expired. Files are kept for 7 days.</p>
   }
   if (msg.type === 'image') {
